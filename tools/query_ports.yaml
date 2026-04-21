@@ -1,0 +1,58 @@
+capability: query_ports
+name: "查看监听端口"
+description: |
+  查看本机所有 TCP/UDP 监听端口及其对应的进程信息。
+  仅读取网络状态，不修改任何配置。
+  需要 root 权限才能查看所有进程的 PID/名称。
+  例如：看看哪些端口在听、80 端口谁占的、查本机监听服务。
+intent_examples:
+  - "看看哪些端口在听"
+  - "80 端口谁占的"
+  - "查本机监听服务"
+  - "netstat 一下"
+parameters:
+  type: object
+  properties:
+    protocol:
+      type: string
+      description: "协议过滤：tcp、udp 或 all"
+      enum: ["tcp", "udp", "all"]
+      default: "all"
+    port:
+      type: integer
+      description: "指定端口号（可选）"
+      minimum: 1
+      maximum: 65535
+  required: []
+governance:
+  risk_level: L0
+  needs_approval: false
+  execution_mode: concurrent
+  tags: ["network", "read_only"]
+cli:
+  argv:
+    - "ss"
+    - "-tulpn"
+    - when: "${protocol} != 'all'"
+      value: "-${protocol}"
+    - when: "${port}"
+      value: "sport = :${port}"
+  requires: ["ss"]
+  timeout: 10s
+  sudo: false
+  fallback:
+    argv: ["netstat", "-tulpn"]
+    requires: ["netstat"]
+parser:
+  name: parse_ss_table
+  format: table
+  always_invoke: true
+  fallback_on_error: true
+distro_override:
+  - distro: "alpine"
+    cli:
+      argv: ["netstat", "-tulpn"]
+      requires: ["netstat"]
+    fallback:
+      argv: ["ss", "-tulpn"]
+      requires: ["ss"]

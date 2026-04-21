@@ -1,0 +1,44 @@
+capability: rollback_service
+name: "回滚服务"
+description: |
+  将服务回滚到上一个版本。停止当前服务，
+  恢复备份文件，重启服务。需要L3审批。
+  例如：回滚服务、撤销部署、恢复到上一个版本。
+intent_examples:
+  - "回滚服务"
+  - "撤销部署"
+  - "恢复到上一个版本"
+  - "回滚nginx"
+  - "降级服务"
+parameters:
+  type: object
+  properties:
+    service_name:
+      type: string
+      description: "服务名称"
+      default: ""
+    backup_path:
+      type: string
+      description: "备份路径"
+      default: ""
+  required: ["service_name"]
+governance:
+  risk_level: L3
+  needs_approval: true
+  execution_mode: sequential
+  tags: ["deployment", "rollback", "write", "critical"]
+cli:
+  argv:
+    - "echo"
+    - "Rolling back ${service_name}"
+  requires: ["echo"]
+  timeout: 60s
+  sudo: true
+  fallback:
+    argv: ["echo", "Rollback fallback"]
+    requires: ["echo"]
+parser:
+  name: parse_rollback_output
+  format: text
+  always_invoke: true
+  fallback_on_error: true

@@ -1,0 +1,41 @@
+capability: check_service_status
+name: "查看服务状态"
+description: |
+  查看systemd服务的运行状态。显示服务是否活跃、
+  最近日志、运行时间等信息。仅读取状态。
+  例如：查看nginx状态、检查服务运行情况、systemctl status。
+intent_examples:
+  - "查看服务状态"
+  - "检查nginx状态"
+  - "服务运行情况"
+  - "systemctl status"
+  - "查看进程状态"
+parameters:
+  type: object
+  properties:
+    service_name:
+      type: string
+      description: "服务名称"
+      default: ""
+  required: ["service_name"]
+governance:
+  risk_level: L0
+  needs_approval: false
+  execution_mode: concurrent
+  tags: ["service", "read_only", "status"]
+cli:
+  argv:
+    - "systemctl"
+    - "status"
+    - "${service_name}"
+  requires: ["systemctl"]
+  timeout: 10s
+  sudo: false
+  fallback:
+    argv: ["service", "${service_name}", "status"]
+    requires: ["service"]
+parser:
+  name: parse_systemctl_status
+  format: text
+  always_invoke: true
+  fallback_on_error: true

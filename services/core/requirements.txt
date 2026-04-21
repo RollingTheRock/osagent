@@ -1,0 +1,7 @@
+fastapi>=0.104.0
+uvicorn>=0.24.0
+pyyaml>=6.0
+pydantic>=2.5.0
+langgraph>=0.0.50
+langchain>=0.1.0
+requests>=2.31.0

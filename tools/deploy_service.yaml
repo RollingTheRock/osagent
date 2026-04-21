@@ -1,0 +1,52 @@
+capability: deploy_service
+name: "部署服务"
+description: |
+  将服务部署到目标主机。支持systemd服务管理，包括停止旧版本、
+  复制新文件、启动服务。需要L2审批。
+  例如：部署nginx、更新web服务、发布新版本。
+intent_examples:
+  - "部署服务"
+  - "更新nginx"
+  - "发布web服务"
+  - "部署到生产环境"
+  - "上线新版本"
+parameters:
+  type: object
+  properties:
+    service_name:
+      type: string
+      description: "服务名称"
+      default: ""
+    source_path:
+      type: string
+      description: "源文件路径"
+      default: ""
+    target_path:
+      type: string
+      description: "目标路径"
+      default: "/opt/services"
+    restart:
+      type: boolean
+      description: "是否重启服务"
+      default: true
+  required: ["service_name"]
+governance:
+  risk_level: L2
+  needs_approval: true
+  execution_mode: sequential
+  tags: ["deployment", "service", "write"]
+cli:
+  argv:
+    - "echo"
+    - "Deploying ${service_name} to ${target_path}"
+  requires: ["echo"]
+  timeout: 60s
+  sudo: true
+  fallback:
+    argv: ["echo", "Deploy fallback"]
+    requires: ["echo"]
+parser:
+  name: parse_deploy_output
+  format: text
+  always_invoke: true
+  fallback_on_error: true

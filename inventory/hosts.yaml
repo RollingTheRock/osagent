@@ -1,0 +1,30 @@
+hosts:
+  - alias: localhost
+    tags:
+      - env:dev
+      - group:local
+  - alias: prod-web-01
+    tags:
+      - env:prod
+      - group:web
+  - alias: prod-web-02
+    tags:
+      - env:prod
+      - group:web
+  - alias: db-master
+    tags:
+      - env:prod
+      - group:db
+      - critical:true
+  - alias: db-replica
+    tags:
+      - env:prod
+      - group:db
+  - alias: cache-01
+    tags:
+      - env:staging
+      - group:cache
+  - alias: edge-01
+    tags:
+      - env:staging
+      - group:edge

@@ -1,0 +1,39 @@
+capability: query_environment_profile
+name: "查询环境配置"
+description: |
+  探测目标主机的操作系统发行版、内核版本、可用命令等信息。
+  这是其他所有工具执行前的基础探测工具，用于确定发行版路由。
+  例如：查看这台机是什么系统、检查有哪些命令可用。
+intent_examples:
+  - "查看这台机是什么系统"
+  - "检查有哪些命令可用"
+  - "探测环境配置"
+parameters:
+  type: object
+  properties: {}
+  required: []
+governance:
+  risk_level: L0
+  needs_approval: false
+  execution_mode: concurrent
+  tags: ["read_only"]
+cli:
+  argv:
+    - "sh"
+    - "-c"
+    - |
+      cat /etc/os-release 2>/dev/null | head -20
+      echo '---OSAGENT-DIVIDER---'
+      uname -srm
+      echo '---OSAGENT-DIVIDER---'
+      for c in systemctl ss netstat dnf apt-get apk pacman zypper yum sudo su useradd adduser deluser userdel journalctl service; do
+        if command -v "$c" >/dev/null 2>&1; then echo "$c=ok"; else echo "$c=missing"; fi
+      done
+  requires: ["sh"]
+  timeout: 10s
+  sudo: false
+parser:
+  name: parse_environment_profile
+  format: raw
+  always_invoke: true
+  fallback_on_error: true

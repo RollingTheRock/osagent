@@ -1,0 +1,240 @@
+# osagent Protocol Definitions
+# Shared message format for UDS communication between processes
+
+syntax = "proto3";
+
+package osagent.v1;
+
+option go_package = "github.com/osagent/osagent/gen/go/osagent/v1";
+
+import "google/protobuf/timestamp.proto";
+import "google/protobuf/struct.proto";
+
+// ============================================================================
+// Common Types
+// ============================================================================
+
+message RequestHeader {
+  string request_id = 1;  // UUID for request tracing
+  google.protobuf.Timestamp timestamp = 2;
+  string source = 3;      // Component making the request (tui, core, etc.)
+}
+
+message ResponseHeader {
+  string request_id = 1;  // Mirrors the request_id
+  google.protobuf.Timestamp timestamp = 2;
+  bool success = 3;
+  string error_message = 4;  // Empty if success=true
+}
+
+// ============================================================================
+// Policy Service (osagent-policy)
+// ============================================================================
+
+// Request to evaluate a tool execution against policies
+message PolicyEvalRequest {
+  RequestHeader header = 1;
+  
+  string capability = 2;           // Tool capability name
+  string risk_level = 3;           // L0, L1, L2, L3 from registry
+  repeated string tags = 4;        // Tool tags (destructive, network, etc.)
+  bool dry_run = 5;                // Whether this is a dry-run
+  google.protobuf.Struct parameters = 6;  // Tool parameters
+  repeated string target_hosts = 7; // Target host list
+  string user = 8;                 // User requesting the action
+  
+  // Environment context
+  message EnvironmentContext {
+    string env_tag = 1;            // prod, staging, dev
+    bool maintenance_window = 2;   // Whether in maintenance window
+  }
+  EnvironmentContext environment_context = 9;
+  
+  // Policy hints from tool registry
+  google.protobuf.Struct policy_hints = 10;
+}
+
+// Policy evaluation response - ADR-003 four-state decision
+message PolicyEvalResponse {
+  ResponseHeader header = 1;
+  
+  // Four-state decision per ADR-003
+  enum Decision {
+    DECISION_UNSPECIFIED = 0;
+    DECISION_ALLOW = 1;           // Execute immediately
+    DECISION_DENY = 2;            // Reject immediately
+    DECISION_NEEDS_APPROVAL = 3;  // Require human approval
+    DECISION_STALE_POLICY = 4;    // Policy version mismatch
+  }
+  Decision decision = 2;
+  
+  repeated string deny_reasons = 3;      // Human-readable denial reasons
+  string effective_risk_level = 4;       // May be higher than input
+  string execution_mode = 5;             // concurrent or sequential
+  bool required_dry_run = 6;             // Force dry-run even if not requested
+  bool needs_llm_review = 7;             // Reserved for W3
+  repeated string audit_tags = 8;        // Policy rules that triggered
+  string policy_version = 9;             // SHA256[:12] of policy bundle
+  int64 evaluated_at_ms = 10;            // Evaluation timestamp
+}
+
+// ============================================================================
+// Execution Service (osagent-exec)
+// ============================================================================
+
+// Request to execute commands on target hosts
+message ExecRequest {
+  RequestHeader header = 1;
+  
+  string capability = 2;
+  string execution_mode = 3;       // concurrent or sequential
+  bool dry_run = 4;
+  
+  // Per-host rendered commands (different hosts may have different argv)
+  message HostCommand {
+    string host = 1;
+    repeated string argv = 2;      // Command arguments (never shell)
+    bool sudo = 3;
+    int32 timeout_ms = 4;
+    string working_dir = 5;
+    map<string, string> env = 6;
+  }
+  repeated HostCommand commands = 5;
+}
+
+// Execution response with per-host results
+message ExecResponse {
+  ResponseHeader header = 1;
+  
+  message HostResult {
+    string host = 1;
+    
+    enum Status {
+      STATUS_UNSPECIFIED = 0;
+      STATUS_OK = 1;
+      STATUS_NON_ZERO_EXIT = 2;
+      STATUS_COMMAND_NOT_FOUND = 3;
+      STATUS_TIMEOUT = 4;
+      STATUS_CONNECT_FAILED = 5;
+      STATUS_PARSE_FAILED = 6;
+    }
+    Status status = 2;
+    
+    int32 exit_code = 3;
+    string stdout = 4;
+    string stderr = 5;
+    int64 duration_ms = 6;
+    string env_profile_version = 7;  // For cache invalidation
+    
+    // Structured output from parser
+    google.protobuf.Struct structured_output = 8;
+    string summary = 9;              // One-line summary for TUI
+  }
+  repeated HostResult results = 2;
+  
+  int64 total_duration_ms = 3;
+}
+
+// Environment profile for a host (ADR-005)
+message EnvironmentProfile {
+  string host = 1;
+  string os_release_id = 2;        // fedora, ubuntu, etc.
+  repeated string os_release_id_like = 3;
+  string os_release_version = 4;
+  string uname_kernel = 5;
+  string uname_arch = 6;           // x86_64, aarch64
+  map<string, bool> binaries = 7;  // Available commands
+  google.protobuf.Timestamp probed_at = 8;
+  string probe_error = 9;          // Empty if successful
+}
+
+// ============================================================================
+// Core Service (osagent-core) - Intent Translation
+// ============================================================================
+
+// Request to translate natural language intent to commands
+message IntentRequest {
+  RequestHeader header = 1;
+  
+  string text = 2;                 // Natural language input
+  string current_host = 3;         // Current context host
+  bool dry_run = 4;                // Session dry-run setting
+  repeated string available_tools = 5;  // Tool capabilities to consider
+}
+
+message IntentResponse {
+  ResponseHeader header = 1;
+  
+  string translated_command = 2;   // Suggested command (e.g., "@prod-web-* ps...")
+  string capability = 3;           // Matched capability
+  google.protobuf.Struct parameters = 4;  // Extracted parameters
+  
+  // Pre-check policy evaluation
+  PolicyEvalResponse policy_pre_check = 5;
+  
+  float confidence = 6;            // LLM confidence score
+  repeated string alternatives = 7; // Alternative interpretations
+}
+
+// ============================================================================
+// TUI <-> Core Communication
+// ============================================================================
+
+// Generic message wrapper for UDS
+message Message {
+  enum Type {
+    TYPE_UNSPECIFIED = 0;
+    
+    // Policy service
+    TYPE_POLICY_EVAL_REQUEST = 1;
+    TYPE_POLICY_EVAL_RESPONSE = 2;
+    
+    // Execution service
+    TYPE_EXEC_REQUEST = 3;
+    TYPE_EXEC_RESPONSE = 4;
+    TYPE_EXEC_PROGRESS = 5;       // Streaming progress updates
+    
+    // Intent translation
+    TYPE_INTENT_REQUEST = 6;
+    TYPE_INTENT_RESPONSE = 7;
+    
+    // Host management
+    TYPE_HOST_LIST_REQUEST = 8;
+    TYPE_HOST_LIST_RESPONSE = 9;
+    TYPE_HOST_PROFILE_REQUEST = 10;
+    TYPE_HOST_PROFILE_RESPONSE = 11;
+    
+    // Audit/events
+    TYPE_AUDIT_EVENT = 12;
+  }
+  
+  Type type = 1;
+  bytes payload = 2;               // Serialized protobuf message
+}
+
+// Audit event for logging (ADR-001, ADR-003)
+message AuditEvent {
+  enum EventType {
+    EVENT_TYPE_UNSPECIFIED = 0;
+    EVENT_TYPE_POLICY_EVAL = 1;
+    EVENT_TYPE_EXEC_START = 2;
+    EVENT_TYPE_EXEC_COMPLETE = 3;
+    EVENT_TYPE_INTENT_TRANSLATION = 4;
+    EVENT_TYPE_APPROVAL_GRANTED = 5;
+    EVENT_TYPE_APPROVAL_DENIED = 6;
+  }
+  
+  string event_id = 1;
+  EventType event_type = 2;
+  google.protobuf.Timestamp timestamp = 3;
+  string user = 4;
+  string capability = 5;
+  repeated string target_hosts = 6;
+  
+  // Event-specific data
+  google.protobuf.Struct data = 7;
+  
+  // Policy context
+  string policy_version = 8;
+  repeated string audit_tags = 9;
+}

@@ -1,0 +1,50 @@
+$schema: "./_schema.yaml"
+version: "1.0.0"
+
+meta:
+  description: "操作系统智能代理 · 一期工具注册表"
+  last_updated: "2026-04-21"
+
+defaults:
+  risk_level: L0
+  needs_approval: false
+  execution_mode: concurrent
+  cli_timeout: 30s
+
+tag_vocabulary:
+  - destructive
+  - network
+  - user_management
+  - service
+  - read_only
+  - storage
+  - package
+  - firewall
+  - privileged
+  - long_running
+  - io_heavy
+  - reboot_required
+
+distro_routing:
+  package_manager:
+    default: "dnf"
+    mappings:
+      - probe: "command -v dnf"
+        command: "dnf"
+      - probe: "command -v apt-get"
+        command: "apt-get"
+      - probe: "command -v apk"
+        command: "apk"
+      - probe: "command -v pacman"
+        command: "pacman"
+      - probe: "command -v zypper"
+        command: "zypper"
+
+  service_manager:
+    default: "systemctl"
+    mappings:
+      - probe: "command -v systemctl"
+        command: "systemctl"
+        fallback: "service"
+      - probe: "command -v rc-service"
+        command: "rc-service"

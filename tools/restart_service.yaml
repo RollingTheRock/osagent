@@ -1,0 +1,44 @@
+capability: restart_service
+name: "重启服务"
+description: |
+  重启指定的systemd服务。支持优雅重启和强制重启。
+  例如：重启nginx、重启数据库、重启应用服务。
+intent_examples:
+  - "重启服务"
+  - "重启nginx"
+  - "重启数据库"
+  - "重新启动应用"
+  - "reload服务"
+parameters:
+  type: object
+  properties:
+    service_name:
+      type: string
+      description: "服务名称"
+      default: ""
+    graceful:
+      type: boolean
+      description: "是否优雅重启"
+      default: true
+  required: ["service_name"]
+governance:
+  risk_level: L2
+  needs_approval: true
+  execution_mode: sequential
+  tags: ["service", "restart", "write"]
+cli:
+  argv:
+    - "systemctl"
+    - "restart"
+    - "${service_name}"
+  requires: ["systemctl"]
+  timeout: 30s
+  sudo: true
+  fallback:
+    argv: ["service", "${service_name}", "restart"]
+    requires: ["service"]
+parser:
+  name: parse_systemctl_output
+  format: text
+  always_invoke: true
+  fallback_on_error: true

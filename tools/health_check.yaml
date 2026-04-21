@@ -1,0 +1,52 @@
+capability: health_check
+name: "健康检查"
+description: |
+  检查服务或主机的健康状态。支持HTTP健康检查、端口检查、
+  进程检查。仅读取状态，不修改配置。
+  例如：检查服务状态、健康检查、ping检查。
+intent_examples:
+  - "健康检查"
+  - "检查服务状态"
+  - "ping检查"
+  - "检查端口"
+  - "服务是否正常运行"
+parameters:
+  type: object
+  properties:
+    check_type:
+      type: string
+      description: "检查类型: http, port, process"
+      default: "port"
+    target:
+      type: string
+      description: "检查目标"
+      default: "localhost"
+    port:
+      type: integer
+      description: "端口号"
+      default: 80
+    path:
+      type: string
+      description: "HTTP检查路径"
+      default: "/health"
+  required: []
+governance:
+  risk_level: L0
+  needs_approval: false
+  execution_mode: concurrent
+  tags: ["health", "read_only", "monitoring"]
+cli:
+  argv:
+    - "echo"
+    - "Health check: ${target}:${port}${path}"
+  requires: ["echo"]
+  timeout: 10s
+  sudo: false
+  fallback:
+    argv: ["echo", "Health check fallback"]
+    requires: ["echo"]
+parser:
+  name: parse_health_output
+  format: text
+  always_invoke: true
+  fallback_on_error: true

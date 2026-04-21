@@ -1,0 +1,41 @@
+capability: query_disk_usage
+name: "查看磁盘使用情况"
+description: |
+  查看所有挂载分区的磁盘使用情况（含总容量、已用、可用、使用率）。
+  仅读取系统状态，不修改任何配置。
+  例如：看看磁盘用了多少、检查根分区空间、df一下。
+intent_examples:
+  - "看看磁盘用了多少"
+  - "检查根分区空间"
+  - "df一下"
+  - "查看磁盘使用情况"
+parameters:
+  type: object
+  properties:
+    path:
+      type: string
+      description: "指定路径查看该挂载点（可选）"
+      default: "/"
+  required: []
+governance:
+  risk_level: L0
+  needs_approval: false
+  execution_mode: concurrent
+  tags: ["storage", "read_only"]
+cli:
+  argv:
+    - "df"
+    - "-hP"
+    - when: "${path} != '/'"
+      value: "${path}"
+  requires: ["df"]
+  timeout: 10s
+  sudo: false
+  fallback:
+    argv: ["df", "-h"]
+    requires: ["df"]
+parser:
+  name: parse_df_output
+  format: table
+  always_invoke: true
+  fallback_on_error: true

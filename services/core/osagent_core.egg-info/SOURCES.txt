@@ -1,0 +1,8 @@
+MANIFEST.in
+setup.py
+osagent_core.egg-info/PKG-INFO
+osagent_core.egg-info/SOURCES.txt
+osagent_core.egg-info/dependency_links.txt
+osagent_core.egg-info/entry_points.txt
+osagent_core.egg-info/requires.txt
+osagent_core.egg-info/top_level.txt
