@@ -314,11 +314,13 @@ func (m *Model) executeCommand(input string) tea.Cmd {
 		m.mode = ModeAgent
 		m.input.Placeholder = "Ask the agent..."
 		m.addOutput(OutputBlock{Policy: "info", Lines: []string{"Switched to AGENT mode"}})
+		m.statusPanel.SetMode("AGENT")
 		m.invalidateView()
 	case ":free":
 		m.mode = ModeFreeShell
 		m.input.Placeholder = "Enter command..."
 		m.addOutput(OutputBlock{Policy: "info", Lines: []string{"Switched to FREE SHELL mode"}})
+		m.statusPanel.SetMode("FREE")
 		m.invalidateView()
 	default:
 		if m.mode == ModeAgent {
@@ -667,12 +669,24 @@ func (m *Model) View() string {
 
 func (m *Model) renderMain(width int) string {
 	var b strings.Builder
-	b.WriteString(m.outputPanel.View())
-	b.WriteString("\n\n")
+
+	outputContent := m.outputPanel.View()
+	if outputContent == "" {
+		outputContent = "No output yet..."
+	}
+	b.WriteString(lipgloss.NewStyle().
+		Border(lipgloss.NormalBorder()).
+		BorderForeground(lipgloss.Color("#7D56F4")).
+		Width(width - 2).
+		Height(m.height - 5).
+		Render(outputContent))
+
+	b.WriteString("\n")
 	b.WriteString("[")
 	b.WriteString(m.getCurrentHost())
 	b.WriteString("] $ ")
 	b.WriteString(m.input.View())
+
 	return b.String()
 }
 
@@ -685,6 +699,7 @@ func (m *Model) getCurrentHost() string {
 
 func (m *Model) renderSidebar(width int) string {
 	var b strings.Builder
+
 	b.WriteString(" Connections \n\n")
 	for _, c := range m.connections {
 		if c.Status == "ready" {
@@ -714,7 +729,12 @@ func (m *Model) renderSidebar(width int) string {
 	b.WriteString(fmt.Sprintf("Dry-run: %v\n", m.dryRun))
 	b.WriteString(fmt.Sprintf("Hosts: %d\n", len(m.connections)))
 
-	return b.String()
+	return lipgloss.NewStyle().
+		Border(lipgloss.NormalBorder()).
+		BorderForeground(lipgloss.Color("#555555")).
+		Width(width - 2).
+		Height(m.height - 5).
+		Render(b.String())
 }
 
 func (m *Model) renderStatusBar(width int) string {
