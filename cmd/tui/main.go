@@ -11,9 +11,9 @@ import (
 	"time"
 
 	"github.com/charmbracelet/bubbles/textinput"
-	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/osagent/osagent/cmd/tui/panel"
 	"github.com/osagent/osagent/internal/config"
 	"github.com/osagent/osagent/internal/protocol"
 )
@@ -70,29 +70,24 @@ type viewCache struct {
 }
 
 type Model struct {
-	width         int
-	height        int
-	input         textinput.Model
-	viewport      viewport.Model
-	output        []OutputBlock
-	connections   []Connection
-	session       []string
-	overlay       *Overlay
-	coreClient    *protocol.UDSClient
-	policyClient  *protocol.UDSClient
-	execClient    *protocol.UDSClient
-	dryRun        bool
-	mode          Mode
-	mainStyle     lipgloss.Style
-	sideStyle     lipgloss.Style
-	statusStyle   lipgloss.Style
-	sidebarCache  string
-	sidebarDirty  bool
-	lastSideWidth int
-	viewGen       uint64
-	vc            *viewCache
-	viewportDirty bool
-	viewportCache string
+	width        int
+	height       int
+	input        textinput.Model
+	outputPanel  *panel.OutputPanel
+	sessionPanel *panel.SessionPanel
+	statusPanel  *panel.StatusPanel
+	connections  []Connection
+	overlay      *Overlay
+	coreClient   *protocol.UDSClient
+	policyClient *protocol.UDSClient
+	execClient   *protocol.UDSClient
+	dryRun       bool
+	mode         Mode
+	mainStyle    lipgloss.Style
+	sideStyle    lipgloss.Style
+	statusStyle  lipgloss.Style
+	viewGen      uint64
+	vc           *viewCache
 }
 
 type OutputBlock struct {
@@ -137,21 +132,18 @@ func NewModel() *Model {
 	ti.CharLimit = 256
 	ti.Width = 50
 
-	vp := viewport.New(80, 20)
-
 	return &Model{
-		input:         ti,
-		viewport:      vp,
-		output:        make([]OutputBlock, 0),
-		connections:   make([]Connection, 0),
-		session:       make([]string, 0),
-		coreClient:    protocol.NewUDSClient(*coreSocket),
-		policyClient:  protocol.NewUDSClient("/tmp/osagent-policy.sock"),
-		execClient:    protocol.NewUDSClient("/tmp/osagent-exec.sock"),
-		dryRun:        false,
-		mode:          ModeFreeShell,
-		vc:            &viewCache{},
-		viewportDirty: true,
+		input:        ti,
+		outputPanel:  panel.NewOutputPanel(),
+		sessionPanel: panel.NewSessionPanel(),
+		statusPanel:  panel.NewStatusPanel(),
+		connections:  make([]Connection, 0),
+		coreClient:   protocol.NewUDSClient(*coreSocket),
+		policyClient: protocol.NewUDSClient("/tmp/osagent-policy.sock"),
+		execClient:   protocol.NewUDSClient("/tmp/osagent-exec.sock"),
+		dryRun:       false,
+		mode:         ModeFreeShell,
+		vc:           &viewCache{},
 	}
 }
 
@@ -184,10 +176,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case tea.KeyEnter:
 			input := m.input.Value()
 			if input != "" {
-				m.session = append(m.session, fmt.Sprintf("$ %s", input))
-				if len(m.session) > maxSessionHistory {
-					m.session = m.session[len(m.session)-maxSessionHistory:]
-				}
+				m.sessionPanel.AddCommand(input)
 				cmd := m.executeCommand(input)
 				m.input.SetValue("")
 				if cmd != nil {
@@ -201,8 +190,6 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
-		m.viewport.Width = msg.Width
-		m.viewport.Height = msg.Height - 3
 		m.input.Width = msg.Width - 4
 
 		mainWidth := int(float64(m.width) * 0.7)
@@ -210,12 +197,14 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.mainStyle = lipgloss.NewStyle().Width(mainWidth).Height(m.height - 3)
 		m.sideStyle = lipgloss.NewStyle().Width(sideWidth).Height(m.height - 3)
 		m.statusStyle = statusBarStyle.Width(m.width)
-		m.sidebarDirty = true
+		m.outputPanel.SetSize(mainWidth, m.height-5)
+		m.sessionPanel.SetSize(sideWidth, m.height-5)
+		m.statusPanel.SetSize(m.width, 1)
 		m.invalidateView()
 
 	case execResultMsg:
 		if msg.err != nil {
-			m.addOutput(OutputBlock{
+			m.outputPanel.AddBlock(panel.OutputBlock{
 				Policy:  "error",
 				Lines:   []string{msg.err.Error()},
 				IsError: true,
@@ -223,18 +212,18 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		} else {
 			m.displayExecResult(msg.result)
 		}
-		m.updateViewport()
+		m.invalidateView()
 
 	case policyResultMsg:
 		if msg.err != nil {
-			m.addOutput(OutputBlock{
+			m.outputPanel.AddBlock(panel.OutputBlock{
 				Policy:  "error",
 				Lines:   []string{msg.err.Error()},
 				IsError: true,
 			})
 		} else if msg.result != nil {
 			if msg.result.Decision == "deny" {
-				m.addOutput(OutputBlock{
+				m.outputPanel.AddBlock(panel.OutputBlock{
 					Policy:  "policy:deny",
 					Lines:   msg.result.DenyReasons,
 					Summary: fmt.Sprintf("Denied by policy v%s", msg.result.PolicyVersion),
@@ -255,11 +244,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.displayPolicyResult(msg.result)
 			}
 		}
-		m.updateViewport()
+		m.invalidateView()
 
 	case intentResultMsg:
 		if msg.err != nil {
-			m.addOutput(OutputBlock{
+			m.outputPanel.AddBlock(panel.OutputBlock{
 				Policy:  "error",
 				Lines:   []string{msg.err.Error()},
 				IsError: true,
@@ -267,15 +256,17 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		} else {
 			m.displayIntentResult(msg.result)
 		}
-		m.updateViewport()
+		m.invalidateView()
 	}
 
 	var cmd tea.Cmd
 	m.input, cmd = m.input.Update(msg)
 	cmds = append(cmds, cmd)
 
-	m.viewport, cmd = m.viewport.Update(msg)
-	cmds = append(cmds, cmd)
+	_, cmd = m.outputPanel.Update(msg)
+	if cmd != nil {
+		cmds = append(cmds, cmd)
+	}
 
 	return m, tea.Batch(cmds...)
 }
@@ -359,7 +350,7 @@ func (m *Model) handleHostCommand(input string) tea.Cmd {
 func (m *Model) evaluateAndExecute(host string, argv []string) tea.Cmd {
 	return func() tea.Msg {
 		policyReq := protocol.PolicyEvalRequest{
-			RequestID:   fmt.Sprintf("req-%d", len(m.session)),
+			RequestID:   fmt.Sprintf("req-%d", len(m.sessionPanel.GetSession())),
 			Capability:  "custom_command",
 			RiskLevel:   "L1",
 			Tags:        []string{},
@@ -398,7 +389,7 @@ func (m *Model) evaluateAndExecute(host string, argv []string) tea.Cmd {
 func (m *Model) executeOnHost(host string, argv []string, dryRun bool) tea.Cmd {
 	return func() tea.Msg {
 		execReq := protocol.ExecRequest{
-			RequestID:     fmt.Sprintf("req-%d", len(m.session)),
+			RequestID:     fmt.Sprintf("req-%d", len(m.sessionPanel.GetSession())),
 			Capability:    "custom_command",
 			ExecutionMode: "concurrent",
 			DryRun:        dryRun || m.dryRun,
@@ -503,11 +494,12 @@ func (m *Model) invalidateView() {
 }
 
 func (m *Model) addOutput(block OutputBlock) {
-	m.output = append(m.output, block)
-	if len(m.output) > maxOutputHistory {
-		m.output = m.output[len(m.output)-maxOutputHistory:]
-	}
-	m.viewportDirty = true
+	m.outputPanel.AddBlock(panel.OutputBlock{
+		Policy:  block.Policy,
+		Lines:   block.Lines,
+		Summary: block.Summary,
+		IsError: block.IsError,
+	})
 	m.invalidateView()
 }
 
@@ -635,52 +627,7 @@ func (m *Model) displayIntentResult(result map[string]interface{}) {
 }
 
 func (m *Model) updateViewport() {
-	if !m.viewportDirty && m.viewportCache != "" {
-		m.viewport.SetContent(m.viewportCache)
-		return
-	}
-
-	var content strings.Builder
-
-	viewportHeight := m.viewport.Height
-	if viewportHeight <= 0 {
-		viewportHeight = 24
-	}
-	maxLines := viewportHeight * 10
-
-	startBlock := 0
-	lineCount := 0
-	for i := len(m.output) - 1; i >= 0; i-- {
-		blockLines := len(m.output[i].Lines) + 3
-		if lineCount+blockLines > maxLines {
-			startBlock = i + 1
-			break
-		}
-		lineCount += blockLines
-	}
-
-	for i := startBlock; i < len(m.output); i++ {
-		block := m.output[i]
-		content.WriteString("┌─ ")
-		content.WriteString(block.Policy)
-		content.WriteString("\n")
-		for _, line := range block.Lines {
-			content.WriteString("│ ")
-			content.WriteString(line)
-			content.WriteString("\n")
-		}
-		if block.Summary != "" {
-			content.WriteString("└─ ")
-			content.WriteString(block.Summary)
-			content.WriteString("\n")
-		}
-		content.WriteString("\n")
-	}
-
-	m.viewportCache = content.String()
-	m.viewportDirty = false
-	m.viewport.SetContent(m.viewportCache)
-	m.viewport.GotoBottom()
+	m.outputPanel.SetSize(m.mainStyle.GetWidth(), m.mainStyle.GetHeight())
 }
 
 func (m *Model) View() string {
@@ -720,7 +667,7 @@ func (m *Model) View() string {
 
 func (m *Model) renderMain(width int) string {
 	var b strings.Builder
-	b.WriteString(m.viewport.View())
+	b.WriteString(m.outputPanel.View())
 	b.WriteString("\n\n")
 	b.WriteString("[")
 	b.WriteString(m.getCurrentHost())
@@ -737,10 +684,6 @@ func (m *Model) getCurrentHost() string {
 }
 
 func (m *Model) renderSidebar(width int) string {
-	if !m.sidebarDirty && m.lastSideWidth == width {
-		return m.sidebarCache
-	}
-
 	var b strings.Builder
 	b.WriteString(" Connections \n\n")
 	for _, c := range m.connections {
@@ -755,8 +698,9 @@ func (m *Model) renderSidebar(width int) string {
 
 	b.WriteString("\n Session \n\n")
 	count := 0
-	for i := len(m.session) - 1; i >= 0 && count < 5; i-- {
-		b.WriteString(m.session[i])
+	session := m.sessionPanel.GetSession()
+	for i := len(session) - 1; i >= 0 && count < 5; i-- {
+		b.WriteString(session[i])
 		b.WriteString("\n")
 		count++
 	}
@@ -770,10 +714,7 @@ func (m *Model) renderSidebar(width int) string {
 	b.WriteString(fmt.Sprintf("Dry-run: %v\n", m.dryRun))
 	b.WriteString(fmt.Sprintf("Hosts: %d\n", len(m.connections)))
 
-	m.sidebarCache = b.String()
-	m.sidebarDirty = false
-	m.lastSideWidth = width
-	return m.sidebarCache
+	return b.String()
 }
 
 func (m *Model) renderStatusBar(width int) string {
