@@ -13,16 +13,13 @@ echo "osagent Development Environment Launcher"
 echo "=========================================="
 echo ""
 
-# Build binaries if needed
-if [ ! -f "/tmp/osagent-policy" ] || [ ! -f "/tmp/osagent-exec" ] || [ ! -f "/tmp/osagent-tui" ]; then
-    echo "Building Go binaries..."
-    cd "$PROJECT_DIR"
-    go build -o /tmp/osagent-policy ./cmd/policy
-    go build -o /tmp/osagent-exec ./cmd/exec
-    go build -o /tmp/osagent-tui ./cmd/tui
-    echo "Build complete."
-    echo ""
-fi
+echo "Building Go binaries..."
+cd "$PROJECT_DIR"
+go build -o /tmp/osagent-policy ./cmd/policy
+go build -o /tmp/osagent-exec ./cmd/exec
+go build -o /tmp/osagent-tui ./cmd/tui
+echo "Build complete."
+echo ""
 
 # Check if services already running
 if [ -f "$PID_DIR/policy.pid" ] && kill -0 $(cat "$PID_DIR/policy.pid") 2>/dev/null; then
