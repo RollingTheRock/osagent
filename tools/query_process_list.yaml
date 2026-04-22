@@ -1,0 +1,32 @@
+capability: query_process_list
+name: "查看进程列表"
+description: |
+  查看当前系统进程，用于快速定位占用资源或异常的服务进程。
+intent_examples:
+  - "看看现在有哪些进程"
+  - "查看进程列表"
+  - "ps 一下"
+parameters:
+  type: object
+  properties: {}
+  required: []
+governance:
+  risk_level: L0
+  needs_approval: false
+  execution_mode: concurrent
+  tags: ["process", "read_only"]
+cli:
+  argv:
+    - "ps"
+    - "aux"
+  requires: ["ps"]
+  timeout: 10s
+  sudo: false
+  fallback:
+    argv: ["ps", "-ef"]
+    requires: ["ps"]
+parser:
+  name: parse_ps_output
+  format: table
+  always_invoke: true
+  fallback_on_error: true

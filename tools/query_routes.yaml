@@ -1,0 +1,31 @@
+capability: query_routes
+name: "查看网络路由"
+description: |
+  查看本机 IP 地址、网卡和路由信息，用于排查网络不通、默认路由错误、接口异常等问题。
+intent_examples:
+  - "看看路由表"
+  - "查看网络配置"
+  - "ip route 看一下"
+  - "检查网卡和路由"
+parameters:
+  type: object
+  properties: {}
+  required: []
+governance:
+  risk_level: L0
+  needs_approval: false
+  execution_mode: concurrent
+  tags: ["network", "read_only"]
+cli:
+  argv:
+    - "sh"
+    - "-c"
+    - "ip addr && echo '---OSAGENT-DIVIDER---' && ip route"
+  requires: ["sh", "ip"]
+  timeout: 10s
+  sudo: false
+parser:
+  name: parse_ip_addr_route
+  format: text
+  always_invoke: true
+  fallback_on_error: true
