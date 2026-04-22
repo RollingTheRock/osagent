@@ -13,6 +13,7 @@ type SessionPanel struct {
 	maxSession int
 	viewDirty  bool
 	cachedView string
+	widthCache int
 }
 
 func NewSessionPanel() *SessionPanel {
@@ -46,6 +47,10 @@ func (p *SessionPanel) AddCommand(cmd string) {
 }
 
 func (p *SessionPanel) View() string {
+	if p.Width != p.widthCache {
+		p.widthCache = p.Width
+		p.viewDirty = true
+	}
 	if !p.viewDirty && p.cachedView != "" {
 		return p.cachedView
 	}

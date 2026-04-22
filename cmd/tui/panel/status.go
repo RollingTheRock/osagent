@@ -21,6 +21,7 @@ type StatusPanel struct {
 	dryRun     bool
 	viewDirty  bool
 	cachedView string
+	widthCache int
 }
 
 func NewStatusPanel() *StatusPanel {
@@ -76,6 +77,10 @@ func (p *StatusPanel) SetDryRun(dryRun bool) {
 }
 
 func (p *StatusPanel) View() string {
+	if p.Width != p.widthCache {
+		p.widthCache = p.Width
+		p.viewDirty = true
+	}
 	if !p.viewDirty && p.cachedView != "" {
 		return p.cachedView
 	}

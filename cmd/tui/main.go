@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"flag"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/charmbracelet/bubbles/textinput"
+	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/osagent/osagent/cmd/tui/panel"
@@ -25,77 +27,103 @@ var (
 
 var Version = "dev"
 
-var (
-	titleStyle = lipgloss.NewStyle().
-			Bold(true).
-			Foreground(lipgloss.Color("#FAFAFA")).
-			Background(lipgloss.Color("#7D56F4")).
-			PaddingLeft(2).
-			PaddingRight(2)
-
-	infoStyle = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#A0A0A0"))
-
-	errorStyle = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#FF4444"))
-
-	successStyle = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#44FF44"))
-
-	promptStyle = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#7D56F4")).
-			Bold(true)
-
-	statusBarStyle = lipgloss.NewStyle().
-			Background(lipgloss.Color("#333333")).
-			Foreground(lipgloss.Color("#FFFFFF"))
-
-	overlayStyle = lipgloss.NewStyle().
-			Border(lipgloss.RoundedBorder()).
-			BorderForeground(lipgloss.Color("#7D56F4")).
-			Padding(2).
-			Background(lipgloss.Color("#1a1a1a"))
-)
-
 type Mode int
 
 const (
-	ModeFreeShell Mode = iota
-	ModeAgent
+	ModeConsole Mode = iota
+	ModeCopilot
 )
 
-type viewCache struct {
-	output string
-	gen    uint64
-}
+type AutomationMode string
 
-type Model struct {
-	width        int
-	height       int
-	input        textinput.Model
-	outputPanel  *panel.OutputPanel
-	sessionPanel *panel.SessionPanel
-	statusPanel  *panel.StatusPanel
-	connections  []Connection
-	overlay      *Overlay
-	coreClient   *protocol.UDSClient
-	policyClient *protocol.UDSClient
-	execClient   *protocol.UDSClient
-	dryRun       bool
-	mode         Mode
-	mainStyle    lipgloss.Style
-	sideStyle    lipgloss.Style
-	statusStyle  lipgloss.Style
-	viewGen      uint64
-	vc           *viewCache
-}
+const (
+	AutomationManual     AutomationMode = "manual"
+	AutomationAssisted   AutomationMode = "assisted"
+	AutomationGuidedAuto AutomationMode = "guided_auto"
+)
 
-type OutputBlock struct {
-	Policy  string
-	Lines   []string
-	Summary string
-	IsError bool
-}
+type CopilotStatus string
+
+const (
+	CopilotReady           CopilotStatus = "ready"
+	CopilotThinking        CopilotStatus = "thinking"
+	CopilotStreaming       CopilotStatus = "streaming"
+	CopilotWaitingApproval CopilotStatus = "waiting_approval"
+	CopilotDegraded        CopilotStatus = "degraded"
+)
+
+type TodoState string
+
+const (
+	TodoPending    TodoState = "pending"
+	TodoInProgress TodoState = "in_progress"
+	TodoCompleted  TodoState = "completed"
+	TodoBlocked    TodoState = "blocked"
+)
+
+type OverlayKind string
+
+const (
+	OverlayConfirm  OverlayKind = "confirm"
+	OverlayApproval OverlayKind = "approval"
+	OverlayDanger   OverlayKind = "danger"
+)
+
+var (
+	appBg        = lipgloss.Color("#09090B")
+	panelBg      = lipgloss.Color("#18181B")
+	cardBg       = lipgloss.Color("#1E1E22")
+	hoverBg      = lipgloss.Color("#27272A")
+	sunkenBg     = lipgloss.Color("#050506")
+	textColor    = lipgloss.Color("#F4F4F5")
+	mutedColor   = lipgloss.Color("#A1A1AA")
+	borderColor  = lipgloss.Color("#2E2E33")
+	strongBorder = lipgloss.Color("#3F3F46")
+	activeBorder = lipgloss.Color("#EA580C")
+	activeGlow   = lipgloss.Color("#C2410C")
+	infoColor    = lipgloss.Color("#58A6FF")
+	successColor = lipgloss.Color("#22C55E")
+	warnColor    = lipgloss.Color("#EAB308")
+	errorColor   = lipgloss.Color("#EF4444")
+
+	semanticColors = map[string]lipgloss.Color{
+		"bg":            appBg,
+		"panel":         panelBg,
+		"card":          cardBg,
+		"hover":         hoverBg,
+		"sunken":        sunkenBg,
+		"text":          textColor,
+		"muted":         mutedColor,
+		"border":        borderColor,
+		"strong-border": strongBorder,
+		"accent":        activeBorder,
+		"accent-glow":   activeGlow,
+		"info":          infoColor,
+		"success":       successColor,
+		"warn":          warnColor,
+		"error":         errorColor,
+	}
+
+	hostBarStyle = lipgloss.NewStyle().
+			Background(cardBg).
+			Foreground(textColor).
+			Border(lipgloss.NormalBorder(), false, false, true, false).
+			BorderForeground(borderColor).
+			Padding(0, 1)
+
+	footerStyle = lipgloss.NewStyle().
+			Background(sunkenBg).
+			Foreground(mutedColor).
+			Border(lipgloss.NormalBorder(), true, false, false, false).
+			BorderForeground(borderColor).
+			Padding(0, 1)
+
+	sectionTitleStyle = lipgloss.NewStyle().Foreground(activeBorder).Bold(true)
+	overlayBaseStyle  = lipgloss.NewStyle().
+				Border(lipgloss.RoundedBorder()).
+				Padding(1, 2).
+				Background(cardBg)
+)
 
 type Connection struct {
 	Name   string
@@ -103,11 +131,83 @@ type Connection struct {
 	Tags   []string
 }
 
+type ProviderView struct {
+	Name          string
+	ResourceTypes []string
+	Capabilities  int
+	NeedsApproval int
+}
+
+type ResourceSessionView struct {
+	Host      string
+	Resource  string
+	Status    string
+	Providers []string
+	SessionID string
+}
+
+type nodeSnapshotMsg struct {
+	result map[string]interface{}
+	err    error
+}
+
+type providerSnapshotMsg struct {
+	result map[string]interface{}
+	err    error
+}
+
+type resourceSessionSnapshotMsg struct {
+	result map[string]interface{}
+	err    error
+}
+
+type TodoItem struct {
+	Label string
+	State TodoState
+}
+
+type RunningState struct {
+	LLMStatus  string
+	Capability string
+	Hosts      []string
+	StartedAt  time.Time
+}
+
+type CopilotDraft struct {
+	OriginalIntent string
+	Capability     string
+	Explanation    string
+	RiskLevel      string
+	Tags           []string
+	Rendered       []string
+	WorkflowSteps  []string
+	Targets        []string
+	Confidence     float64
+	DryRun         bool
+}
+
+type TimelineEvent struct {
+	At      time.Time
+	Message string
+}
+
 type Overlay struct {
-	Title    string
-	Content  []string
-	Options  []string
-	Callback func(string)
+	Kind         OverlayKind
+	Title        string
+	Subtitle     string
+	Content      []string
+	Options      []string
+	RequireInput string
+	InputValue   string
+}
+
+type PendingAction struct {
+	Kind        string
+	Intent      string
+	Host        string
+	Argv        []string
+	ForceDryRun bool
+	DangerAck   bool
 }
 
 type execResultMsg struct {
@@ -116,39 +216,117 @@ type execResultMsg struct {
 }
 
 type policyResultMsg struct {
-	result *protocol.PolicyEvalResponse
-	err    error
+	result  *protocol.PolicyEvalResponse
+	err     error
+	pending *PendingAction
 }
 
 type intentResultMsg struct {
 	result map[string]interface{}
 	err    error
+	intent string
+}
+
+type intentPreviewMsg struct {
+	result map[string]interface{}
+	err    error
+	intent string
+}
+
+type streamChunkMsg struct {
+	partType string
+	payload  map[string]interface{}
+	intent   string
+	done     bool
+}
+
+type commandResultMsg struct {
+	result map[string]interface{}
+	err    error
+	host   string
+	argv   []string
+}
+
+type commandPreviewMsg struct {
+	result map[string]interface{}
+	err    error
+	host   string
+	argv   []string
+}
+
+type Model struct {
+	width             int
+	height            int
+	sessionID         string
+	input             textinput.Model
+	outputPanel       *panel.OutputPanel
+	railViewport      viewport.Model
+	connections       []Connection
+	providers         []ProviderView
+	resourceSessions  []ResourceSessionView
+	commandHistory    []string
+	timeline          []TimelineEvent
+	todo              []TodoItem
+	running           *RunningState
+	draft             *CopilotDraft
+	overlay           *Overlay
+	pendingAction     *PendingAction
+	policyVersion     string
+	defaultHost       string
+	envTag            string
+	dryRun            bool
+	showThinking      bool
+	mode              Mode
+	automationMode    AutomationMode
+	copilotStatus     CopilotStatus
+	policyClient      *protocol.UDSClient
+	execClient        *protocol.UDSClient
+	railDirty         bool
+	railWidthCache    int
+	mainStyle         lipgloss.Style
+	sideStyle         lipgloss.Style
+	hostBarStyle      lipgloss.Style
+	actionFooterStyle lipgloss.Style
+	streamChan        chan streamChunkMsg
+	streamResult      map[string]interface{}
 }
 
 func NewModel() *Model {
 	ti := textinput.New()
-	ti.Placeholder = "Enter command..."
+	ti.Placeholder = "Enter command or use > for copilot"
 	ti.Focus()
-	ti.CharLimit = 256
-	ti.Width = 50
+	ti.CharLimit = 512
+	ti.Width = 80
+	ti.Prompt = ""
 
 	return &Model{
-		input:        ti,
-		outputPanel:  panel.NewOutputPanel(),
-		sessionPanel: panel.NewSessionPanel(),
-		statusPanel:  panel.NewStatusPanel(),
-		connections:  make([]Connection, 0),
-		coreClient:   protocol.NewUDSClient(*coreSocket),
-		policyClient: protocol.NewUDSClient("/tmp/osagent-policy.sock"),
-		execClient:   protocol.NewUDSClient("/tmp/osagent-exec.sock"),
-		dryRun:       false,
-		mode:         ModeFreeShell,
-		vc:           &viewCache{},
+		sessionID:         "",
+		input:             ti,
+		outputPanel:       panel.NewOutputPanel(),
+		railViewport:      viewport.New(32, 20),
+		connections:       []Connection{{Name: "localhost", Status: "ready", Tags: []string{"bootstrap"}}},
+		providers:         make([]ProviderView, 0),
+		resourceSessions:  make([]ResourceSessionView, 0),
+		commandHistory:    make([]string, 0, 128),
+		timeline:          make([]TimelineEvent, 0, 128),
+		todo:              make([]TodoItem, 0, 8),
+		defaultHost:       "localhost",
+		envTag:            "dev",
+		dryRun:            false,
+		showThinking:      false,
+		mode:              ModeConsole,
+		automationMode:    AutomationManual,
+		copilotStatus:     CopilotReady,
+		policyClient:      protocol.NewUDSClient("/tmp/osagent-policy.sock"),
+		execClient:        protocol.NewUDSClient("/tmp/osagent-exec.sock"),
+		railDirty:         true,
+		hostBarStyle:      hostBarStyle,
+		actionFooterStyle: footerStyle,
 	}
 }
 
 func (m *Model) Init() tea.Cmd {
-	return textinput.Blink
+	return tea.Batch(textinput.Blink, m.outputPanel.Init(), m.refreshNodes(), m.refreshProviders(), m.refreshResourceSessions())
 }
 
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -157,118 +335,318 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.KeyMsg:
 		if m.overlay != nil {
-			switch msg.String() {
-			case "y", "Y":
-				m.overlay.Callback("approve")
-				m.overlay = nil
-			case "n", "N", "q", "Q":
-				m.overlay.Callback("cancel")
-				m.overlay = nil
-			case "ctrl+c":
-				return m, tea.Quit
-			}
-			return m, nil
+			cmd := m.handleOverlayKey(msg)
+			m.invalidateForRender()
+			return m, cmd
 		}
 
 		switch msg.Type {
 		case tea.KeyCtrlC, tea.KeyCtrlD:
+			if msg.Type == tea.KeyCtrlD {
+				_, cmd := m.outputPanel.Update(msg)
+				m.invalidateForRender()
+				return m, cmd
+			}
 			return m, tea.Quit
+		case tea.KeyPgUp:
+			_, cmd := m.outputPanel.Update(msg)
+			m.invalidateForRender()
+			return m, cmd
+		case tea.KeyPgDown:
+			_, cmd := m.outputPanel.Update(msg)
+			m.invalidateForRender()
+			return m, cmd
 		case tea.KeyEnter:
-			input := m.input.Value()
-			if input != "" {
-				m.sessionPanel.AddCommand(input)
-				cmd := m.executeCommand(input)
-				m.input.SetValue("")
-				if cmd != nil {
-					return m, cmd
-				}
+			if m.overlay != nil {
+				cmd := m.executePendingAction(false)
+				m.invalidateForRender()
+				return m, cmd
+			}
+			input := strings.TrimSpace(m.input.Value())
+			if input == "" {
 				return m, nil
 			}
-			return m, nil
+			m.recordCommand(input)
+			m.input.SetValue("")
+			cmd := m.executeCommand(input)
+			m.invalidateForRender()
+			return m, cmd
+		default:
+			switch msg.String() {
+			case "ctrl+u":
+				_, cmd := m.outputPanel.Update(msg)
+				m.invalidateForRender()
+				return m, cmd
+			case "alt+up":
+				m.railViewport.LineUp(1)
+				m.invalidateForRender()
+				return m, nil
+			case "alt+down":
+				m.railViewport.LineDown(1)
+				m.invalidateForRender()
+				return m, nil
+			}
+			var inputCmd tea.Cmd
+			m.input, inputCmd = m.input.Update(msg)
+			cmds = append(cmds, inputCmd)
+			m.invalidateForRender()
+			return m, tea.Batch(cmds...)
 		}
 
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
-		m.input.Width = msg.Width - 4
-
 		mainWidth := int(float64(m.width) * 0.7)
 		sideWidth := m.width - mainWidth - 1
-		m.mainStyle = lipgloss.NewStyle().Width(mainWidth).Height(m.height - 3)
-		m.sideStyle = lipgloss.NewStyle().Width(sideWidth).Height(m.height - 3)
-		m.statusStyle = statusBarStyle.Width(m.width)
-		m.outputPanel.SetSize(mainWidth, m.height-5)
-		m.sessionPanel.SetSize(sideWidth, m.height-5)
-		m.statusPanel.SetSize(m.width, 1)
-		m.invalidateView()
+		m.mainStyle = lipgloss.NewStyle().Width(mainWidth).Height(m.height - 4)
+		m.sideStyle = lipgloss.NewStyle().Width(sideWidth).Height(m.height - 4)
+		m.hostBarStyle = hostBarStyle.Width(m.width)
+		m.actionFooterStyle = footerStyle.Width(m.width)
+		m.outputPanel.SetSize(mainWidth-2, m.mainOutputHeight()-2)
+		m.railViewport.Width = sideWidth - 4
+		m.railViewport.Height = m.height - 6
+		m.input.Width = m.inputBoxInnerWidth(mainWidth)
+		m.railDirty = true
+		m.invalidateForRender()
 
-	case execResultMsg:
-		if msg.err != nil {
-			m.outputPanel.AddBlock(panel.OutputBlock{
-				Policy:  "error",
-				Lines:   []string{msg.err.Error()},
-				IsError: true,
-			})
-		} else {
-			m.displayExecResult(msg.result)
+	case streamChunkMsg:
+		if msg.done {
+			m.copilotStatus = CopilotReady
+			m.running = nil
+			m.todo = []TodoItem{
+				{Label: "parse intent", State: TodoCompleted},
+				{Label: "build draft", State: TodoCompleted},
+				{Label: "await confirmation", State: TodoInProgress},
+			}
+			m.invalidateForRender()
+			return m, tea.Batch(cmds...)
 		}
-		m.invalidateView()
 
-	case policyResultMsg:
-		if msg.err != nil {
+		if msg.partType == "thinking" {
+			isStreaming, _ := msg.payload["is_streaming"].(bool)
+			thinkingText := asString(msg.payload["text"])
 			m.outputPanel.AddBlock(panel.OutputBlock{
-				Policy:  "error",
-				Lines:   []string{msg.err.Error()},
-				IsError: true,
+				Kind:            "thinking",
+				Policy:          "agent",
+				ThinkingContent: thinkingText,
+				IsStreaming:     isStreaming,
+				IsExpanded:      true,
 			})
-		} else if msg.result != nil {
-			if msg.result.Decision == "deny" {
+		} else if msg.partType == "tool_call" {
+			toolName := asString(msg.payload["name"])
+			toolStatus := asString(msg.payload["status"])
+			arguments, _ := msg.payload["arguments"].(map[string]interface{})
+			m.outputPanel.AddBlock(panel.OutputBlock{
+				Kind:       "tool",
+				Policy:     "tool",
+				ToolName:   toolName,
+				ToolStatus: toolStatus,
+				ToolParams: arguments,
+			})
+		} else if msg.partType == "tool_result" {
+			toolName := asString(msg.payload["tool_name"])
+			success, _ := msg.payload["success"].(bool)
+			output := asString(msg.payload["output"])
+			errStr := asString(msg.payload["error"])
+			durationMs := 0
+			if d, ok := msg.payload["duration_ms"].(float64); ok {
+				durationMs = int(d)
+			}
+			m.outputPanel.AddBlock(panel.OutputBlock{
+				Kind:     "tool",
+				Policy:   "tool",
+				ToolName: toolName,
+				ToolResult: &panel.ToolResult{
+					Success:    success,
+					Output:     output,
+					Error:      errStr,
+					DurationMs: durationMs,
+				},
+			})
+		} else if msg.partType == "text_delta" {
+			text := asString(msg.payload["text"])
+			if text != "" {
+				m.outputPanel.AppendToLastBlock([]string{wrapLine(strings.TrimSpace(text))}, "")
+			}
+		} else if msg.partType == "guardrail" {
+			code := asString(msg.payload["code"])
+			message := asString(msg.payload["message"])
+			rawText := asString(msg.payload["raw_text"])
+			if message != "" {
 				m.outputPanel.AddBlock(panel.OutputBlock{
-					Policy:  "policy:deny",
-					Lines:   msg.result.DenyReasons,
-					Summary: fmt.Sprintf("Denied by policy v%s", msg.result.PolicyVersion),
-					IsError: true,
+					Kind:          "guardrail",
+					Policy:        "guardrail",
+					Lines:         []string{message},
+					GuardrailCode: code,
+					RawText:       rawText,
 				})
-			} else if msg.result.Decision == "needs_approval" {
-				m.overlay = &Overlay{
-					Title:   "Approval Required",
-					Content: append([]string{"This command requires approval:"}, msg.result.AuditTags...),
-					Options: []string{"[Y]es", "[N]o"},
-					Callback: func(decision string) {
-						if decision == "approve" {
-							_ = decision
-						}
-					},
-				}
-			} else {
-				m.displayPolicyResult(msg.result)
 			}
 		}
-		m.invalidateView()
+		m.invalidateForRender()
+		return m, tea.Batch(append(cmds, m.readStreamChunk())...)
+
+	case intentPreviewMsg:
+		m.running = nil
+		if msg.err != nil {
+			m.copilotStatus = CopilotDegraded
+			m.addOutput(outputBlock("copilot:error", []string{msg.err.Error()}, "preview failed", true))
+			m.addTimeline("copilot preview failed")
+		} else {
+			cmd := m.displayIntentPreviewResult(msg.intent, msg.result)
+			if cmd != nil {
+				cmds = append(cmds, cmd)
+			}
+			cmds = append(cmds, m.refreshNodes(), m.refreshProviders(), m.refreshResourceSessions())
+		}
+		m.invalidateForRender()
 
 	case intentResultMsg:
+		m.running = nil
+		m.todo = nil
 		if msg.err != nil {
-			m.outputPanel.AddBlock(panel.OutputBlock{
-				Policy:  "error",
-				Lines:   []string{msg.err.Error()},
-				IsError: true,
-			})
+			m.copilotStatus = CopilotDegraded
+			m.addOutput(outputBlock("copilot:error", []string{msg.err.Error()}, "copilot request failed", true))
+			m.addTimeline("copilot request failed")
 		} else {
-			m.displayIntentResult(msg.result)
+			m.displayIntentResult(msg.intent, msg.result)
+			cmds = append(cmds, m.refreshNodes(), m.refreshProviders(), m.refreshResourceSessions())
 		}
-		m.invalidateView()
+		m.invalidateForRender()
+
+	case commandResultMsg:
+		m.running = nil
+		if msg.err != nil {
+			m.copilotStatus = CopilotDegraded
+			m.todo = []TodoItem{{Label: "command request failed", State: TodoBlocked}}
+			m.addOutput(outputBlock("command:error", []string{msg.err.Error()}, "command failed", true))
+			m.addTimeline("command execution request failed")
+		} else {
+			cmd := m.displayCommandResult(msg.result, msg.host, msg.argv)
+			if cmd != nil {
+				cmds = append(cmds, cmd)
+			}
+			cmds = append(cmds, m.refreshNodes(), m.refreshProviders(), m.refreshResourceSessions())
+		}
+		m.invalidateForRender()
+
+	case commandPreviewMsg:
+		m.running = nil
+		if msg.err != nil {
+			m.copilotStatus = CopilotDegraded
+			m.todo = []TodoItem{{Label: "command preview failed", State: TodoBlocked}}
+			m.addOutput(outputBlock("command:error", []string{msg.err.Error()}, "preview failed", true))
+			m.addTimeline("command preview failed")
+		} else {
+			cmd := m.displayCommandPreviewResult(msg.result, msg.host, msg.argv)
+			if cmd != nil {
+				cmds = append(cmds, cmd)
+			}
+			cmds = append(cmds, m.refreshNodes(), m.refreshProviders(), m.refreshResourceSessions())
+		}
+		m.invalidateForRender()
+
+	case nodeSnapshotMsg:
+		if msg.err != nil {
+			m.addTimeline("runtime node refresh failed")
+		} else {
+			m.applyNodeSnapshot(msg.result)
+		}
+		m.invalidateForRender()
+
+	case providerSnapshotMsg:
+		if msg.err != nil {
+			m.addTimeline("provider refresh failed")
+		} else {
+			m.applyProviderSnapshot(msg.result)
+		}
+		m.invalidateForRender()
+
+	case resourceSessionSnapshotMsg:
+		if msg.err != nil {
+			m.addTimeline("resource session refresh failed")
+		} else {
+			m.applyResourceSessionSnapshot(msg.result)
+		}
+		m.invalidateForRender()
 	}
 
-	var cmd tea.Cmd
-	m.input, cmd = m.input.Update(msg)
-	cmds = append(cmds, cmd)
-
-	_, cmd = m.outputPanel.Update(msg)
+	_, cmd := m.outputPanel.Update(msg)
 	if cmd != nil {
 		cmds = append(cmds, cmd)
 	}
 
 	return m, tea.Batch(cmds...)
+}
+
+func (m *Model) handleOverlayKey(msg tea.KeyMsg) tea.Cmd {
+	if m.overlay == nil {
+		return nil
+	}
+
+	if m.overlay.Kind == OverlayDanger {
+		switch msg.Type {
+		case tea.KeyBackspace:
+			if len(m.overlay.InputValue) > 0 {
+				m.overlay.InputValue = m.overlay.InputValue[:len(m.overlay.InputValue)-1]
+			}
+			return nil
+		case tea.KeyEnter:
+			if m.overlay.RequireInput == "" || strings.EqualFold(strings.TrimSpace(m.overlay.InputValue), m.overlay.RequireInput) {
+				if m.pendingAction != nil {
+					m.pendingAction.DangerAck = true
+				}
+				return m.executePendingAction(false)
+			}
+			m.addTimeline("danger confirm phrase mismatch")
+			return nil
+		}
+		switch msg.String() {
+		case "d", "D":
+			if m.pendingAction != nil {
+				m.pendingAction.DangerAck = true
+			}
+			return m.executePendingAction(true)
+		case "e", "E":
+			m.injectPendingActionIntoInput()
+			m.overlay = nil
+			m.copilotStatus = CopilotReady
+			return nil
+		case "q", "Q", "n", "N", "esc":
+			m.overlay = nil
+			m.pendingAction = nil
+			m.running = nil
+			m.copilotStatus = CopilotReady
+			m.addTimeline("overlay cancelled")
+			return nil
+		}
+		if k := msg.String(); len(k) == 1 && k != " " {
+			m.overlay.InputValue += k
+			return nil
+		}
+	}
+
+	switch msg.String() {
+	case "enter", "y", "Y":
+		return m.executePendingAction(false)
+	case "d", "D":
+		return m.executePendingAction(true)
+	case "e", "E":
+		m.injectPendingActionIntoInput()
+		m.overlay = nil
+		m.copilotStatus = CopilotReady
+		return nil
+	case "n", "N", "q", "Q", "esc":
+		m.overlay = nil
+		m.pendingAction = nil
+		m.running = nil
+		m.copilotStatus = CopilotReady
+		m.addTimeline("overlay cancelled")
+		return nil
+	case "ctrl+c":
+		return tea.Quit
+	}
+
+	return nil
 }
 
 func (m *Model) executeCommand(input string) tea.Cmd {
@@ -282,354 +660,1037 @@ func (m *Model) executeCommand(input string) tea.Cmd {
 		m.showHelp()
 	case ":hosts":
 		m.showHosts()
+	case ":connections":
+		m.showConnections()
+	case ":actions":
+		m.showResourceActions(parts)
 	case ":dry":
-		if len(parts) > 1 && parts[1] == "on" {
-			m.dryRun = true
-			m.addOutput(OutputBlock{Policy: "info", Lines: []string{"Dry-run mode enabled"}})
-		} else if len(parts) > 1 && parts[1] == "off" {
-			m.dryRun = false
-			m.addOutput(OutputBlock{Policy: "info", Lines: []string{"Dry-run mode disabled"}})
-		} else {
-			m.addOutput(OutputBlock{Policy: "info", Lines: []string{fmt.Sprintf("Dry-run: %v", m.dryRun)}})
-		}
+		m.handleDryCommand(parts)
+	case ":mode":
+		m.handleModeCommand(parts)
+	case ":agent":
+		m.mode = ModeCopilot
+		m.addOutput(outputBlock("info", []string{"Copilot input mode enabled. You can also prefix a single request with >."}, "mode updated", false))
+	case ":free":
+		m.mode = ModeConsole
+		m.addOutput(outputBlock("info", []string{"Console mode enabled. Use > to invoke copilot on demand."}, "mode updated", false))
+	case ":auto":
+		m.handleAutoCommand(parts)
+	case ":thinking":
+		m.showThinking = len(parts) > 1 && strings.EqualFold(parts[1], "on")
+		m.addOutput(outputBlock("info", []string{fmt.Sprintf("Thinking visibility: %v", m.showThinking)}, "setting updated", false))
+	case ":apikey":
+		m.handleAPIKeyCommand(parts)
 	case ":quit", ":q":
 		os.Exit(0)
-	case ":mode":
-		if len(parts) > 1 && parts[1] == "agent" {
-			m.mode = ModeAgent
-			m.input.Placeholder = "Ask the agent..."
-			m.addOutput(OutputBlock{Policy: "info", Lines: []string{"Switched to AGENT mode. Type natural language queries."}})
-		} else if len(parts) > 1 && parts[1] == "free" {
-			m.mode = ModeFreeShell
-			m.input.Placeholder = "Enter command..."
-			m.addOutput(OutputBlock{Policy: "info", Lines: []string{"Switched to FREE SHELL mode. Type commands directly."}})
-		} else {
-			modeStr := "free"
-			if m.mode == ModeAgent {
-				modeStr = "agent"
-			}
-			m.addOutput(OutputBlock{Policy: "info", Lines: []string{fmt.Sprintf("Current mode: %s. Use :mode agent or :mode free", modeStr)}})
-		}
-	case ":agent":
-		m.mode = ModeAgent
-		m.input.Placeholder = "Ask the agent..."
-		m.addOutput(OutputBlock{Policy: "info", Lines: []string{"Switched to AGENT mode"}})
-		m.statusPanel.SetMode("AGENT")
-		m.invalidateView()
-	case ":free":
-		m.mode = ModeFreeShell
-		m.input.Placeholder = "Enter command..."
-		m.addOutput(OutputBlock{Policy: "info", Lines: []string{"Switched to FREE SHELL mode"}})
-		m.statusPanel.SetMode("FREE")
-		m.invalidateView()
 	default:
-		if m.mode == ModeAgent {
-			return m.handleIntent(input)
-		} else {
-			if strings.HasPrefix(input, "@") {
-				return m.handleHostCommand(input)
-			} else {
-				return m.executeDirectCommand(input)
-			}
+		trimmed := strings.TrimSpace(input)
+		if strings.HasPrefix(trimmed, ">") {
+			return m.previewIntent(strings.TrimSpace(strings.TrimPrefix(trimmed, ">")))
+		}
+		if m.mode == ModeCopilot {
+			return m.previewIntent(trimmed)
+		}
+		if strings.HasPrefix(trimmed, "@") {
+			return m.handleHostCommand(trimmed)
+		}
+		return m.prepareExecution(m.defaultHost, strings.Fields(trimmed))
+	}
+
+	return nil
+}
+
+func (m *Model) handleAPIKeyCommand(parts []string) {
+	if len(parts) < 2 {
+		m.addOutput(outputBlock("error", []string{"Usage: :apikey <your-api-key>"}, "missing API key", true))
+		return
+	}
+	apiKey := parts[1]
+
+	reqBody, _ := json.Marshal(map[string]string{"api_key": apiKey})
+	resp, err := http.Post("http://127.0.0.1:18080/config/apikey", "application/json", bytes.NewBuffer(reqBody))
+	if err != nil {
+		m.addOutput(outputBlock("error", []string{fmt.Sprintf("Failed to set API key: %v", err)}, "config error", true))
+		return
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode == 200 {
+		m.addOutput(outputBlock("info", []string{"API key configured successfully. LLM features enabled."}, "config updated", false))
+	} else {
+		m.addOutput(outputBlock("error", []string{fmt.Sprintf("Failed to set API key: HTTP %d", resp.StatusCode)}, "config error", true))
+	}
+}
+
+func (m *Model) handleDryCommand(parts []string) {
+	if len(parts) > 1 && parts[1] == "on" {
+		m.dryRun = true
+	} else if len(parts) > 1 && parts[1] == "off" {
+		m.dryRun = false
+	}
+	m.addOutput(outputBlock("info", []string{fmt.Sprintf("Dry-run: %v", m.dryRun)}, "setting updated", false))
+}
+
+func (m *Model) handleModeCommand(parts []string) {
+	if len(parts) > 1 {
+		switch strings.ToLower(parts[1]) {
+		case "agent", "copilot":
+			m.mode = ModeCopilot
+		case "free", "console":
+			m.mode = ModeConsole
 		}
 	}
-	return nil
+	modeLabel := "console"
+	if m.mode == ModeCopilot {
+		modeLabel = "copilot"
+	}
+	m.addOutput(outputBlock("info", []string{fmt.Sprintf("Input mode: %s", modeLabel)}, "mode updated", false))
+}
+
+func (m *Model) handleAutoCommand(parts []string) {
+	if len(parts) > 1 {
+		switch AutomationMode(strings.ToLower(parts[1])) {
+		case AutomationManual, AutomationAssisted, AutomationGuidedAuto:
+			m.automationMode = AutomationMode(strings.ToLower(parts[1]))
+		}
+	}
+	m.addOutput(outputBlock("info", []string{fmt.Sprintf("Automation mode: %s", m.automationMode)}, "setting updated", false))
 }
 
 func (m *Model) handleHostCommand(input string) tea.Cmd {
 	parts := strings.Fields(input)
 	if len(parts) < 2 {
-		m.addOutput(OutputBlock{Policy: "error", Lines: []string{"Usage: @host command"}, IsError: true})
+		m.addOutput(outputBlock("error", []string{"Usage: @host command"}, "input error", true))
 		return nil
 	}
-
 	host := strings.TrimPrefix(parts[0], "@")
-	cmd := parts[1:]
-
-	return m.evaluateAndExecute(host, cmd)
+	return m.prepareExecution(host, parts[1:])
 }
 
-func (m *Model) evaluateAndExecute(host string, argv []string) tea.Cmd {
-	return func() tea.Msg {
-		policyReq := protocol.PolicyEvalRequest{
-			RequestID:   fmt.Sprintf("req-%d", len(m.sessionPanel.GetSession())),
-			Capability:  "custom_command",
-			RiskLevel:   "L1",
-			Tags:        []string{},
-			DryRun:      m.dryRun,
-			Parameters:  map[string]interface{}{"argv": argv},
-			TargetHosts: []string{host},
-			User:        os.Getenv("USER"),
-			EnvironmentContext: struct {
-				EnvTag            string `json:"env_tag"`
-				MaintenanceWindow bool   `json:"maintenance_window"`
-			}{EnvTag: "dev", MaintenanceWindow: false},
-		}
-
-		resp, err := m.policyClient.Call(protocol.TypePolicyEvalRequest, policyReq)
-		if err != nil {
-			return policyResultMsg{err: err}
-		}
-
-		var policyResp protocol.PolicyEvalResponse
-		if err := json.Unmarshal(resp.Payload, &policyResp); err != nil {
-			return policyResultMsg{err: err}
-		}
-
-		if policyResp.Decision == "deny" {
-			return policyResultMsg{result: &policyResp}
-		}
-
-		if policyResp.Decision == "needs_approval" {
-			return policyResultMsg{result: &policyResp}
-		}
-
-		return m.executeOnHost(host, argv, policyResp.RequiredDryRun)()
-	}
-}
-
-func (m *Model) executeOnHost(host string, argv []string, dryRun bool) tea.Cmd {
-	return func() tea.Msg {
-		execReq := protocol.ExecRequest{
-			RequestID:     fmt.Sprintf("req-%d", len(m.sessionPanel.GetSession())),
-			Capability:    "custom_command",
-			ExecutionMode: "concurrent",
-			DryRun:        dryRun || m.dryRun,
-			Commands: []protocol.HostCommand{
-				{
-					Host:      host,
-					Argv:      argv,
-					TimeoutMs: 30000,
-				},
-			},
-		}
-
-		resp, err := m.execClient.Call(protocol.TypeExecRequest, execReq)
-		if err != nil {
-			return execResultMsg{err: err}
-		}
-
-		var execResp protocol.ExecResponse
-		if err := json.Unmarshal(resp.Payload, &execResp); err != nil {
-			return execResultMsg{err: err}
-		}
-
-		return execResultMsg{result: &execResp}
-	}
-}
-
-func (m *Model) handleIntent(intent string) tea.Cmd {
-	return func() tea.Msg {
-		reqBody := map[string]interface{}{
-			"text":         intent,
-			"target_hosts": []string{m.getCurrentHost()},
-			"dry_run":      m.dryRun,
-		}
-
-		jsonData, err := json.Marshal(reqBody)
-		if err != nil {
-			return intentResultMsg{err: err}
-		}
-
-		client := &http.Client{Timeout: 30 * time.Second}
-		resp, err := client.Post("http://127.0.0.1:18080/intent", "application/json", bytes.NewBuffer(jsonData))
-		if err != nil {
-			return intentResultMsg{err: err}
-		}
-		defer resp.Body.Close()
-
-		var result map[string]interface{}
-		if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-			return intentResultMsg{err: err}
-		}
-
-		return intentResultMsg{result: result}
-	}
-}
-
-func (m *Model) executeDirectCommand(input string) tea.Cmd {
-	argv := strings.Fields(input)
+func (m *Model) prepareExecution(host string, argv []string) tea.Cmd {
 	if len(argv) == 0 {
 		return nil
 	}
+	m.draft = nil
+	m.running = &RunningState{LLMStatus: "executing", Capability: argv[0], Hosts: []string{host}, StartedAt: time.Now()}
+	m.todo = []TodoItem{{Label: fmt.Sprintf("run %s on %s", strings.Join(argv, " "), host), State: TodoInProgress}}
+	m.copilotStatus = CopilotStreaming
+	m.addTimeline(fmt.Sprintf("execute %s on %s", argv[0], host))
+	return m.executeCommandRequest(host, argv, false, false)
+}
 
-	return m.evaluateAndExecute("localhost", argv)
+func (m *Model) previewCommandRequest(host string, argv []string) tea.Cmd {
+	return func() tea.Msg {
+		reqBody := map[string]any{
+			"session_id":   m.sessionID,
+			"argv":         argv,
+			"target_hosts": []string{host},
+			"dry_run":      m.dryRun,
+			"env_tag":      m.envTag,
+			"user":         os.Getenv("USER"),
+		}
+		jsonData, err := json.Marshal(reqBody)
+		if err != nil {
+			return commandPreviewMsg{err: err, host: host, argv: argv}
+		}
+		client := &http.Client{Timeout: 30 * time.Second}
+		resp, err := client.Post("http://127.0.0.1:18080/command/preview", "application/json", bytes.NewBuffer(jsonData))
+		if err != nil {
+			return commandPreviewMsg{err: err, host: host, argv: argv}
+		}
+		defer resp.Body.Close()
+		var result map[string]interface{}
+		if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+			return commandPreviewMsg{err: err, host: host, argv: argv}
+		}
+		return commandPreviewMsg{result: result, host: host, argv: argv}
+	}
+}
+
+func (m *Model) executeCommandRequest(host string, argv []string, forceDryRun bool, dangerAcknowledged bool) tea.Cmd {
+	return func() tea.Msg {
+		reqBody := map[string]any{
+			"session_id":          m.sessionID,
+			"argv":                argv,
+			"target_hosts":        []string{host},
+			"dry_run":             m.dryRun || forceDryRun,
+			"env_tag":             m.envTag,
+			"user":                os.Getenv("USER"),
+			"danger_acknowledged": dangerAcknowledged,
+		}
+		jsonData, err := json.Marshal(reqBody)
+		if err != nil {
+			return commandResultMsg{err: err, host: host, argv: argv}
+		}
+		client := &http.Client{Timeout: 30 * time.Second}
+		resp, err := client.Post("http://127.0.0.1:18080/command/execute", "application/json", bytes.NewBuffer(jsonData))
+		if err != nil {
+			return commandResultMsg{err: err, host: host, argv: argv}
+		}
+		defer resp.Body.Close()
+		var result map[string]interface{}
+		if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+			return commandResultMsg{err: err, host: host, argv: argv}
+		}
+		return commandResultMsg{result: result, host: host, argv: argv}
+	}
+}
+
+func (m *Model) previewIntent(intent string) tea.Cmd {
+	if intent == "" {
+		return nil
+	}
+
+	m.addOutput(typedOutputBlock("decision", "user", []string{intent}, "user request", false))
+
+	m.copilotStatus = CopilotThinking
+	m.draft = &CopilotDraft{OriginalIntent: intent, Targets: []string{m.getCurrentHost()}, DryRun: m.dryRun}
+	m.running = &RunningState{LLMStatus: "thinking", Capability: "intent_preview", Hosts: []string{m.getCurrentHost()}, StartedAt: time.Now()}
+	m.todo = []TodoItem{
+		{Label: "parse intent", State: TodoCompleted},
+		{Label: "build draft", State: TodoInProgress},
+		{Label: "await confirmation", State: TodoPending},
+	}
+	m.addTimeline("copilot preview requested")
+
+	return m.streamIntentPreview(intent)
+}
+
+func (m *Model) streamIntentPreview(intent string) tea.Cmd {
+	m.streamChan = make(chan streamChunkMsg, 1000)
+	m.streamResult = make(map[string]interface{})
+
+	go func() {
+		defer close(m.streamChan)
+
+		reqBody := map[string]interface{}{
+			"session_id":   m.sessionID,
+			"text":         intent,
+			"target_hosts": []string{m.getCurrentHost()},
+			"dry_run":      m.dryRun,
+			"env_tag":      m.envTag,
+			"user":         os.Getenv("USER"),
+		}
+		jsonData, err := json.Marshal(reqBody)
+		if err != nil {
+			select {
+			case m.streamChan <- streamChunkMsg{intent: intent, done: true}:
+			default:
+			}
+			return
+		}
+
+		client := &http.Client{
+			Timeout: 120 * time.Second,
+			Transport: &http.Transport{
+				DisableCompression: true,
+			},
+		}
+		resp, err := client.Post("http://127.0.0.1:18080/intent/preview/stream", "application/json", bytes.NewBuffer(jsonData))
+		if err != nil {
+			select {
+			case m.streamChan <- streamChunkMsg{intent: intent, done: true}:
+			default:
+			}
+			return
+		}
+		defer resp.Body.Close()
+
+		var allParts []map[string]interface{}
+		scanner := bufio.NewScanner(resp.Body)
+		for scanner.Scan() {
+			line := scanner.Text()
+			if !strings.HasPrefix(line, "data: ") {
+				continue
+			}
+			data := strings.TrimPrefix(line, "data: ")
+			if data == "[DONE]" {
+				break
+			}
+
+			var part map[string]interface{}
+			if err := json.Unmarshal([]byte(data), &part); err != nil {
+				continue
+			}
+
+			allParts = append(allParts, part)
+
+			partType := asString(part["part_type"])
+			payload, _ := part["payload"].(map[string]interface{})
+			select {
+			case m.streamChan <- streamChunkMsg{
+				partType: partType,
+				payload:  payload,
+				intent:   intent,
+				done:     false,
+			}:
+			default:
+			}
+		}
+
+		if err := scanner.Err(); err != nil {
+			select {
+			case m.streamChan <- streamChunkMsg{intent: intent, done: true}:
+			default:
+			}
+			return
+		}
+
+		status := "success"
+		for _, part := range allParts {
+			if partType := asString(part["part_type"]); partType == "final_summary" {
+				if payload, ok := part["payload"].(map[string]interface{}); ok {
+					status = asString(payload["status"])
+				}
+				break
+			}
+		}
+
+		m.streamResult = map[string]interface{}{
+			"status":       status,
+			"intent":       intent,
+			"stream_parts": allParts,
+		}
+		select {
+		case m.streamChan <- streamChunkMsg{intent: intent, done: true}:
+		default:
+		}
+	}()
+
+	return m.readStreamChunk()
+}
+
+func (m *Model) readStreamChunk() tea.Cmd {
+	return func() tea.Msg {
+		if m.streamChan == nil {
+			return nil
+		}
+		chunk, ok := <-m.streamChan
+		if !ok {
+			if m.streamResult != nil {
+				result := m.streamResult
+				m.streamResult = nil
+				m.streamChan = nil
+				return intentPreviewMsg{result: result, intent: ""}
+			}
+			return nil
+		}
+		if chunk.done {
+			if m.streamResult != nil {
+				result := m.streamResult
+				m.streamResult = nil
+				m.streamChan = nil
+				return intentPreviewMsg{result: result, intent: chunk.intent}
+			}
+			return nil
+		}
+		return chunk
+	}
+}
+
+func (m *Model) executeIntent(intent string, forceDryRun bool, dangerAcknowledged bool) tea.Cmd {
+	m.copilotStatus = CopilotStreaming
+	m.running = &RunningState{LLMStatus: "streaming", Capability: "copilot", Hosts: []string{m.getCurrentHost()}, StartedAt: time.Now()}
+	m.todo = []TodoItem{{Label: "execute copilot workflow", State: TodoInProgress}}
+	m.addTimeline("copilot execution started")
+	dryRun := m.dryRun || forceDryRun
+	targetHost := m.getCurrentHost()
+	return func() tea.Msg {
+		reqBody := map[string]any{
+			"session_id":          m.sessionID,
+			"text":                intent,
+			"target_hosts":        []string{targetHost},
+			"dry_run":             dryRun,
+			"env_tag":             m.envTag,
+			"user":                os.Getenv("USER"),
+			"danger_acknowledged": dangerAcknowledged,
+		}
+		jsonData, err := json.Marshal(reqBody)
+		if err != nil {
+			return intentResultMsg{err: err, intent: intent}
+		}
+		client := &http.Client{Timeout: 120 * time.Second}
+		resp, err := client.Post("http://127.0.0.1:18080/intent", "application/json", bytes.NewBuffer(jsonData))
+		if err != nil {
+			return intentResultMsg{err: err, intent: intent}
+		}
+		defer resp.Body.Close()
+		var result map[string]interface{}
+		if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+			return intentResultMsg{err: err, intent: intent}
+		}
+		return intentResultMsg{result: result, intent: intent}
+	}
+}
+
+func (m *Model) displayIntentPreviewResult(intent string, result map[string]interface{}) tea.Cmd {
+	m.updateSessionFromResult(result)
+	m.applyMessagesFromResult(result)
+	status, _ := result["status"].(string)
+
+	// First, append stream parts (thinking blocks, etc.)
+	appendStreamParts(m, result)
+
+	if status == "chat" {
+		msg := valueOr(asString(result["message"]), "")
+		m.copilotStatus = CopilotReady
+		m.todo = todoItemsFromResult(result, nil)
+		m.running = runningStateFromResult(result, nil)
+		if msg != "" {
+			lines := []string{msg}
+			m.addOutput(typedOutputBlock("decision", "assistant", lines, "copilot response", false))
+		}
+		return nil
+	}
+	if status == "question" {
+		msg := valueOr(asString(result["message"]), "")
+		m.copilotStatus = CopilotWaitingApproval
+		m.todo = todoItemsFromResult(result, nil)
+		m.running = runningStateFromResult(result, nil)
+		m.overlay = &Overlay{
+			Kind:     OverlayApproval,
+			Title:    valueOr(asString(result["header"]), "Need clarification"),
+			Subtitle: "copilot needs your answer before continuing",
+			Content:  []string{msg},
+			Options:  []string{"[e] answer in input", "[q] cancel"},
+		}
+		return nil
+	}
+	if status == "error" {
+		msg, _ := result["message"].(string)
+		m.addOutput(outputBlock("copilot:error", []string{msg}, "preview failed", true))
+		m.copilotStatus = CopilotDegraded
+		return nil
+	}
+
+	capability, _ := result["capability"].(string)
+	explanation, _ := result["explanation"].(string)
+	riskLevel, _ := result["risk_level"].(string)
+	confidence, _ := result["confidence"].(float64)
+	tags := asStringSlice(result["tags"])
+	rendered := asStringSlice(result["rendered_command"])
+	workflowSteps := asStringSlice(result["workflow_steps"])
+	targets := asStringSlice(result["target_hosts"])
+	policyDecision, _ := result["policy_decision"].(string)
+	policyExecutionMode, _ := result["policy_execution_mode"].(string)
+	requiredDryRun, _ := result["required_dry_run"].(bool)
+	policyVersion, _ := result["policy_version"].(string)
+	auditTags := asStringSlice(result["audit_tags"])
+	dangerTags := asStringSlice(result["danger_tags"])
+
+	m.draft = &CopilotDraft{
+		OriginalIntent: intent,
+		Capability:     capability,
+		Explanation:    explanation,
+		RiskLevel:      riskLevel,
+		Tags:           tags,
+		Rendered:       rendered,
+		WorkflowSteps:  workflowSteps,
+		Targets:        targets,
+		Confidence:     confidence,
+		DryRun:         m.dryRun || requiredDryRun,
+	}
+	m.todo = todoItemsFromResult(result, []TodoItem{
+		{Label: "parse intent", State: TodoCompleted},
+		{Label: "build copilot draft", State: TodoCompleted},
+		{Label: "confirm execution", State: TodoInProgress},
+	})
+	m.running = runningStateFromResult(result, m.running)
+	m.copilotStatus = CopilotReady
+	m.addTimeline(fmt.Sprintf("copilot draft ready for %s", capability))
+
+	lines := []string{
+		fmt.Sprintf("capability: %s", capability),
+		fmt.Sprintf("targets: %s", strings.Join(targets, ", ")),
+		fmt.Sprintf("risk: %s · policy: %s · mode: %s", riskLevel, valueOr(policyDecision, "allow"), valueOr(policyExecutionMode, "concurrent")),
+	}
+	if len(rendered) > 0 {
+		lines = append(lines, "run: "+strings.Join(rendered, " "))
+	}
+	if m.showThinking && explanation != "" {
+		lines = append(lines, "why: "+wrapLine(strings.TrimSpace(explanation)))
+	}
+	m.addOutput(typedOutputBlock("decision", "assistant", lines, "draft ready", false))
+
+	m.policyVersion = valueOr(policyVersion, m.policyVersion)
+	m.pendingAction = &PendingAction{Kind: "intent", Intent: intent, ForceDryRun: requiredDryRun}
+	isDanger := len(dangerTags) > 0
+	if policyDecision == "deny" {
+		m.todo = []TodoItem{{Label: "policy denied draft", State: TodoBlocked}}
+		denyLines := append([]string{"draft denied"}, auditTags...)
+		m.addOutput(typedOutputBlock("attention", "copilot:denied", denyLines, valueOr(policyVersion, "policy denied"), true))
+		m.pendingAction = nil
+		return nil
+	}
+	if shouldAutoExecute(m.automationMode, riskLevel, isDanger) {
+		m.addTimeline("automation mode auto-executed low-risk copilot draft")
+		return m.executePendingAction(false)
+	}
+
+	if isDanger {
+		content := append([]string{"The draft maps to a destructive or high-impact command."}, dangerTags...)
+		if len(rendered) > 0 {
+			content = append(content, "command: "+strings.Join(rendered, " "))
+		}
+		m.overlay = &Overlay{
+			Kind:         OverlayDanger,
+			Title:        "Dangerous Copilot Draft",
+			Subtitle:     fmt.Sprintf("capability %s · risk %s", capability, riskLevel),
+			Content:      content,
+			Options:      []string{"type DELETE + Enter", "[d] dry-run", "[e] edit", "[q] cancel"},
+			RequireInput: "DELETE",
+		}
+		m.copilotStatus = CopilotWaitingApproval
+		return nil
+	}
+
+	if policyDecision == "needs_approval" {
+		m.copilotStatus = CopilotWaitingApproval
+		m.overlay = &Overlay{
+			Kind:     OverlayApproval,
+			Title:    "Copilot Draft Needs Approval",
+			Subtitle: fmt.Sprintf("capability %s · risk %s", capability, riskLevel),
+			Content:  []string{fmt.Sprintf("The draft requires your approval before execution.")},
+			Options:  []string{"[Enter] approve", "[d] dry-run", "[e] edit", "[q] cancel"},
+		}
+		return nil
+	}
+	m.overlay = &Overlay{
+		Kind:     OverlayConfirm,
+		Title:    "Copilot Draft Confirm",
+		Subtitle: fmt.Sprintf("capability %s · risk %s", capability, riskLevel),
+		Content:  []string{fmt.Sprintf("Review the draft and choose an action.")},
+		Options:  []string{"[Enter] execute", "[d] dry-run", "[e] edit", "[q] cancel"},
+	}
+	return nil
+}
+
+func (m *Model) executePendingAction(forceDryRun bool) tea.Cmd {
+	if m.pendingAction == nil {
+		m.overlay = nil
+		return nil
+	}
+	action := *m.pendingAction
+	m.overlay = nil
+	m.pendingAction = nil
+	switch action.Kind {
+	case "intent":
+		return m.executeIntent(action.Intent, forceDryRun || action.ForceDryRun, action.DangerAck)
+	case "command":
+		return m.executeCommandRequest(action.Host, action.Argv, forceDryRun || action.ForceDryRun, action.DangerAck)
+	}
+	return nil
+}
+
+func (m *Model) injectPendingActionIntoInput() {
+	if m.pendingAction == nil {
+		return
+	}
+	switch m.pendingAction.Kind {
+	case "intent":
+		m.input.SetValue("> " + m.pendingAction.Intent)
+	case "command":
+		prefix := ""
+		if m.pendingAction.Host != "" && m.pendingAction.Host != m.defaultHost {
+			prefix = "@" + m.pendingAction.Host + " "
+		}
+		m.input.SetValue(prefix + strings.Join(m.pendingAction.Argv, " "))
+	}
 }
 
 func (m *Model) showHelp() {
-	m.addOutput(OutputBlock{
-		Policy: "help",
-		Lines: []string{
-			"Commands:",
-			"  :help          Show this help",
-			"  :hosts         List hosts",
-			"  :dry on/off    Toggle dry-run mode",
-			"  :mode agent    Switch to agent mode (natural language)",
-			"  :mode free     Switch to free shell mode (direct commands)",
-			"  :agent         Quick switch to agent mode",
-			"  :free          Quick switch to free shell mode",
-			"  :quit          Exit the application",
-			"  @host cmd      Run command on specific host (free mode)",
-			"  cmd            Run command on localhost (free mode)",
-			"  intent         Ask agent in natural language (agent mode)",
-		},
-	})
+	m.addOutput(outputBlock("help", []string{
+		":help                Show help",
+		":hosts               List host context",
+		":dry on|off          Toggle dry-run",
+		":mode console        Console-first input mode",
+		":mode copilot        Copilot-first input mode",
+		":auto manual         Always stop for confirmation",
+		":auto assisted       Auto-run low-risk drafts",
+		":auto guided_auto    Same as assisted for this slice, with stronger intent",
+		":thinking on|off     Toggle reasoning visibility in rail",
+		"> intent             Ask copilot and review draft first",
+		"@host cmd            Run command on specific host",
+		"cmd                  Run command on default host",
+	}, "Ctrl+C quit · Enter send", false))
 }
 
 func (m *Model) showHosts() {
-	lines := []string{"Connected Hosts:"}
+	lines := []string{"Runtime nodes:"}
 	for _, c := range m.connections {
-		status := "● ready"
-		if c.Status != "ready" {
-			status = "○ " + c.Status
-		}
-		lines = append(lines, fmt.Sprintf("  %s %s %v", status, c.Name, c.Tags))
+		lines = append(lines, fmt.Sprintf("%s %s [%s]", renderConnectionGlyph(c.Status), c.Name, strings.Join(c.Tags, ", ")))
 	}
-	m.addOutput(OutputBlock{Policy: "info", Lines: lines})
+	m.addOutput(outputBlock("info", lines, fmt.Sprintf("default host: %s", m.defaultHost), false))
 }
 
-const maxOutputHistory = 500
-const maxSessionHistory = 1000
+func (m *Model) showResourceActions(parts []string) {
+	if len(parts) < 2 {
+		m.addOutput(outputBlock("info", []string{"Usage: :actions <resource_type> or :actions list"}, "show available actions for resource types", false))
+		return
+	}
 
-func (m *Model) invalidateView() {
-	m.viewGen++
+	subcommand := strings.ToLower(parts[1])
+	if subcommand == "list" {
+		lines := []string{"Available resource action categories:"}
+		lines = append(lines, "  terminal: attach, resize, send_input, disconnect")
+		lines = append(lines, "  service: start, stop, restart, status, logs")
+		lines = append(lines, "  logs: tail, download, clear, grep")
+		lines = append(lines, "  files: read, write, delete, list, watch")
+		lines = append(lines, "  network: ping, traceroute, port_scan, bandwidth")
+		lines = append(lines, "  packages: install, remove, update, list")
+		lines = append(lines, "  copilot_session: pause, resume, archive, status")
+		m.addOutput(outputBlock("info", lines, "resource actions", false))
+		return
+	}
+
+	actionMap := map[string][]string{
+		"terminal":        {"attach", "resize", "send_input", "disconnect"},
+		"service":         {"start", "stop", "restart", "status", "logs"},
+		"logs":            {"tail", "download", "clear", "grep"},
+		"files":           {"read", "write", "delete", "list", "watch"},
+		"network":         {"ping", "traceroute", "port_scan", "bandwidth"},
+		"packages":        {"install", "remove", "update", "list"},
+		"copilot_session": {"pause", "resume", "archive", "status"},
+	}
+
+	actions, ok := actionMap[subcommand]
+	if !ok {
+		m.addOutput(outputBlock("error", []string{fmt.Sprintf("Unknown resource type: %s", subcommand)}, "invalid resource type", true))
+		return
+	}
+
+	lines := []string{fmt.Sprintf("Actions for %s:", subcommand)}
+	for _, action := range actions {
+		lines = append(lines, fmt.Sprintf("  • %s", action))
+	}
+	m.addOutput(outputBlock("info", lines, fmt.Sprintf("%d actions", len(actions)), false))
 }
 
-func (m *Model) addOutput(block OutputBlock) {
-	m.outputPanel.AddBlock(panel.OutputBlock{
-		Policy:  block.Policy,
-		Lines:   block.Lines,
-		Summary: block.Summary,
-		IsError: block.IsError,
-	})
-	m.invalidateView()
+func (m *Model) showConnections() {
+	lines := []string{"Connections:"}
+	if len(m.connections) == 0 {
+		lines = append(lines, "No active connections")
+		m.addOutput(outputBlock("info", lines, "", false))
+		return
+	}
+	for _, c := range m.connections {
+		statusColor := ""
+		switch c.Status {
+		case "active":
+			statusColor = "[green]"
+		case "idle":
+			statusColor = "[amber]"
+		case "reconnecting":
+			statusColor = "[yellow]"
+		case "failed":
+			statusColor = "[red]"
+		case "closed":
+			statusColor = "[gray]"
+		}
+		lines = append(lines, fmt.Sprintf("%s %s%s[/] · %s", renderConnectionGlyph(c.Status), statusColor, c.Name, strings.Join(c.Tags, ", ")))
+	}
+	lines = append(lines, "")
+	lines = append(lines, "Commands: :reconnect <host> · :close <host>")
+	m.addOutput(outputBlock("info", lines, fmt.Sprintf("%d connections", len(m.connections)), false))
+}
+
+func (m *Model) refreshNodes() tea.Cmd {
+	return func() tea.Msg {
+		client := &http.Client{Timeout: 10 * time.Second}
+		resp, err := client.Get("http://127.0.0.1:18080/nodes")
+		if err != nil {
+			return nodeSnapshotMsg{err: err}
+		}
+		defer resp.Body.Close()
+		var result map[string]interface{}
+		if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+			return nodeSnapshotMsg{err: err}
+		}
+		return nodeSnapshotMsg{result: result}
+	}
+}
+
+func (m *Model) refreshProviders() tea.Cmd {
+	return func() tea.Msg {
+		client := &http.Client{Timeout: 10 * time.Second}
+		resp, err := client.Get("http://127.0.0.1:18080/providers")
+		if err != nil {
+			return providerSnapshotMsg{err: err}
+		}
+		defer resp.Body.Close()
+		var result map[string]interface{}
+		if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+			return providerSnapshotMsg{err: err}
+		}
+		return providerSnapshotMsg{result: result}
+	}
+}
+
+func (m *Model) refreshResourceSessions() tea.Cmd {
+	return func() tea.Msg {
+		client := &http.Client{Timeout: 10 * time.Second}
+		url := "http://127.0.0.1:18080/resource-sessions"
+		if m.sessionID != "" {
+			url += "?session_id=" + m.sessionID
+		}
+		resp, err := client.Get(url)
+		if err != nil {
+			return resourceSessionSnapshotMsg{err: err}
+		}
+		defer resp.Body.Close()
+		var result map[string]interface{}
+		if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+			return resourceSessionSnapshotMsg{err: err}
+		}
+		return resourceSessionSnapshotMsg{result: result}
+	}
+}
+
+func (m *Model) applyNodeSnapshot(result map[string]interface{}) {
+	nodes, ok := result["nodes"].([]interface{})
+	if !ok {
+		return
+	}
+	connections := make([]Connection, 0, len(nodes))
+	for _, raw := range nodes {
+		node, ok := raw.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		host := valueOr(asString(node["host"]), "unknown")
+		status := mapConnectionStatus(valueOr(asString(node["readiness"]), valueOr(asString(node["status"]), "idle")))
+		capabilities := capabilityNames(node["capabilities"])
+		if len(capabilities) > 3 {
+			capabilities = append(capabilities[:3], fmt.Sprintf("+%d more", len(capabilities)-3))
+		}
+		connections = append(connections, Connection{Name: host, Status: status, Tags: capabilities})
+	}
+	if len(connections) == 0 {
+		return
+	}
+	m.connections = connections
+	if m.defaultHost == "" || !m.hasHost(m.defaultHost) {
+		m.defaultHost = connections[0].Name
+	}
+	m.addTimeline(fmt.Sprintf("runtime nodes synced: %d", len(connections)))
+}
+
+func (m *Model) applyProviderSnapshot(result map[string]interface{}) {
+	providers, ok := result["providers"].([]interface{})
+	if !ok {
+		return
+	}
+	out := make([]ProviderView, 0, len(providers))
+	for _, raw := range providers {
+		provider, ok := raw.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		out = append(out, ProviderView{
+			Name:          asString(provider["provider"]),
+			ResourceTypes: asStringSlice(provider["resource_types"]),
+			Capabilities:  len(asStringSlice(provider["capabilities"])),
+			NeedsApproval: len(asStringSlice(provider["needs_approval_capabilities"])),
+		})
+	}
+	if len(out) == 0 {
+		return
+	}
+	m.providers = out
+	m.addTimeline(fmt.Sprintf("providers synced: %d", len(out)))
+}
+
+func (m *Model) applyResourceSessionSnapshot(result map[string]interface{}) {
+	sessions, ok := result["resource_sessions"].([]interface{})
+	if !ok {
+		return
+	}
+	out := make([]ResourceSessionView, 0, len(sessions))
+	for _, raw := range sessions {
+		rs, ok := raw.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		out = append(out, ResourceSessionView{
+			Host:      asString(rs["host"]),
+			Resource:  asString(rs["resource_type"]),
+			Status:    asString(rs["status"]),
+			Providers: asStringSlice(rs["provider_names"]),
+			SessionID: asString(rs["session_id"]),
+		})
+	}
+	m.resourceSessions = out
+	if len(out) > 0 {
+		m.addTimeline(fmt.Sprintf("resource sessions synced: %d", len(out)))
+	}
+}
+
+func (m *Model) hasHost(host string) bool {
+	for _, c := range m.connections {
+		if c.Name == host {
+			return true
+		}
+	}
+	return false
 }
 
 func (m *Model) displayExecResult(resp *protocol.ExecResponse) {
 	for _, r := range resp.Results {
-		block := OutputBlock{
-			Policy: fmt.Sprintf("exec@%s", r.Host),
-			Lines:  []string{},
-		}
-
+		block := outputBlock(fmt.Sprintf("exec@%s", r.Host), []string{}, "", false)
 		if r.Status == "ok" {
-			lines := strings.Split(r.Stdout, "\n")
-			block.Lines = append(block.Lines, lines...)
+			if r.Stdout != "" {
+				block.Lines = append(block.Lines, compactLines(strings.Split(r.Stdout, "\n"))...)
+			} else {
+				block.Lines = append(block.Lines, "Command completed successfully")
+			}
 			block.Summary = fmt.Sprintf("✓ %dms", r.DurationMs)
 		} else {
-			if r.Stderr != "" {
-				block.Lines = append(block.Lines, r.Stderr)
-			}
-			if r.Stdout != "" {
-				block.Lines = append(block.Lines, r.Stdout)
-			}
-			block.Summary = fmt.Sprintf("✗ %s · %dms", r.Status, r.DurationMs)
 			block.IsError = true
+			block.Lines = append(block.Lines, compactLines(strings.Split(strings.TrimSpace(r.Stderr+"\n"+r.Stdout), "\n"))...)
+			block.Summary = fmt.Sprintf("✗ %s · %dms", r.Status, r.DurationMs)
 		}
-
 		m.addOutput(block)
 	}
 }
 
 func (m *Model) displayPolicyResult(resp *protocol.PolicyEvalResponse) {
-	m.addOutput(OutputBlock{
-		Policy:  fmt.Sprintf("policy:%s", resp.Decision),
-		Lines:   resp.DenyReasons,
-		Summary: fmt.Sprintf("Risk: %s · Mode: %s", resp.EffectiveRiskLevel, resp.ExecutionMode),
-	})
+	lines := []string{fmt.Sprintf("risk: %s", resp.EffectiveRiskLevel), fmt.Sprintf("execution: %s", resp.ExecutionMode)}
+	for _, tag := range resp.DangerTags {
+		lines = append(lines, "danger: "+tag)
+	}
+	m.addOutput(outputBlock(
+		fmt.Sprintf("policy:%s", resp.Decision),
+		lines,
+		fmt.Sprintf("policy %s", resp.PolicyVersion),
+		resp.Decision == "deny",
+	))
 }
 
-func (m *Model) displayIntentResult(result map[string]interface{}) {
+func (m *Model) displayIntentResult(intent string, result map[string]interface{}) {
+	m.updateSessionFromResult(result)
+	m.applyMessagesFromResult(result)
 	status, _ := result["status"].(string)
 	requestID, _ := result["request_id"].(string)
+	m.addTimeline(fmt.Sprintf("copilot result: %s", status))
 
-	if status == "error" {
+	switch status {
+	case "error":
 		msg, _ := result["message"].(string)
-		m.addOutput(OutputBlock{
-			Policy:  "agent:error",
-			Lines:   []string{msg},
-			Summary: requestID,
-			IsError: true,
-		})
-		return
-	}
-
-	if status == "denied" {
-		reasons, _ := result["reasons"].([]interface{})
-		lines := make([]string, 0, len(reasons))
-		for _, r := range reasons {
-			if s, ok := r.(string); ok {
-				lines = append(lines, s)
-			}
+		m.copilotStatus = CopilotDegraded
+		m.addOutput(outputBlock("copilot:error", []string{msg}, requestID, true))
+	case "denied":
+		m.copilotStatus = CopilotReady
+		m.addOutput(outputBlock("copilot:denied", asStringSlice(result["reasons"]), requestID, true))
+	case "needs_approval":
+		m.copilotStatus = CopilotWaitingApproval
+		lines := append([]string{fmt.Sprintf("intent: %s", intent)}, asStringSlice(result["audit_tags"])...)
+		m.addOutput(outputBlock("copilot:approval", lines, requestID, false))
+	case "chat":
+		m.copilotStatus = CopilotReady
+		m.todo = todoItemsFromResult(result, nil)
+		m.running = runningStateFromResult(result, nil)
+		msg := valueOr(asString(result["message"]), "")
+		if msg != "" {
+			m.addOutput(typedOutputBlock("decision", "assistant", []string{wrapLine(msg)}, requestID, false))
 		}
-		m.addOutput(OutputBlock{
-			Policy:  "agent:denied",
-			Lines:   lines,
-			Summary: requestID,
-			IsError: true,
-		})
-		return
-	}
-
-	if status == "needs_approval" {
-		tags, _ := result["audit_tags"].([]interface{})
-		lines := make([]string, 0, len(tags))
-		for _, t := range tags {
-			if s, ok := t.(string); ok {
-				lines = append(lines, s)
-			}
+		appendStreamParts(m, result)
+	default:
+		m.copilotStatus = CopilotReady
+		if summary := asStringSlice(result["workflow_summary"]); len(summary) > 0 {
+			m.addOutput(typedOutputBlock("outcome", "assistant", summary, "workflow completed", false))
 		}
-		m.addOutput(OutputBlock{
-			Policy:  "agent:approval",
-			Lines:   append([]string{"This operation requires approval:"}, lines...),
-			Summary: requestID,
-		})
-		return
-	}
-
-	results, _ := result["results"].([]interface{})
-	if len(results) > 0 {
-		for _, r := range results {
-			if resultMap, ok := r.(map[string]interface{}); ok {
-				host, _ := resultMap["host"].(string)
-				stdout, _ := resultMap["stdout"].(string)
-				stderr, _ := resultMap["stderr"].(string)
-				exitCode, _ := resultMap["exit_code"].(float64)
-				durationMs, _ := resultMap["duration_ms"].(float64)
-
-				block := OutputBlock{
-					Policy: fmt.Sprintf("agent@%s", host),
-					Lines:  []string{},
-				}
-
-				if stdout != "" {
-					block.Lines = append(block.Lines, strings.Split(stdout, "\n")...)
-				}
-				if stderr != "" {
-					block.Lines = append(block.Lines, strings.Split(stderr, "\n")...)
-				}
-
-				if exitCode == 0 {
-					block.Summary = fmt.Sprintf("✓ %dms", int(durationMs))
-				} else {
-					block.Summary = fmt.Sprintf("✗ exit=%d · %dms", int(exitCode), int(durationMs))
-					block.IsError = true
-				}
-
-				m.addOutput(block)
-			}
+		m.todo = todoItemsFromResult(result, m.todo)
+		m.running = runningStateFromResult(result, m.running)
+		appendStreamParts(m, result)
+		results, _ := result["results"].([]interface{})
+		if len(results) == 0 {
+			m.addOutput(typedOutputBlock("outcome", "copilot", []string{"operation completed"}, requestID, false))
+			return
 		}
-	} else {
-		m.addOutput(OutputBlock{
-			Policy:  "agent",
-			Lines:   []string{"Operation completed"},
-			Summary: requestID,
-		})
+		for _, item := range results {
+			resultMap, ok := item.(map[string]interface{})
+			if !ok {
+				continue
+			}
+			host, _ := resultMap["host"].(string)
+			stdout, _ := resultMap["stdout"].(string)
+			stderr, _ := resultMap["stderr"].(string)
+			itemCapability := valueOr(asString(resultMap["capability"]), valueOr(asString(result["resolved_capability"]), "copilot"))
+			exitCode, _ := resultMap["exit_code"].(float64)
+			durationMs, _ := resultMap["duration_ms"].(float64)
+			block := typedOutputBlock("outcome", fmt.Sprintf("copilot@%s", host), boundedOutputLines(itemCapability, stdout, stderr), "", false)
+			if exitCode == 0 {
+				block.Summary = fmt.Sprintf("✓ %dms", int(durationMs))
+			} else {
+				block.Summary = fmt.Sprintf("✗ exit=%d · %dms", int(exitCode), int(durationMs))
+				block.IsError = true
+			}
+			m.addOutput(block)
+		}
 	}
 }
 
-func (m *Model) updateViewport() {
-	m.outputPanel.SetSize(m.mainStyle.GetWidth(), m.mainStyle.GetHeight())
+func (m *Model) displayCommandPreviewResult(result map[string]interface{}, host string, argv []string) tea.Cmd {
+	status := asString(result["status"])
+	if status == "" || status == "error" {
+		msg := valueOr(asString(result["message"]), "command preview failed")
+		m.copilotStatus = CopilotDegraded
+		m.todo = []TodoItem{{Label: "command preview failed", State: TodoBlocked}}
+		m.addOutput(outputBlock("command:error", []string{msg}, "preview failed", true))
+		return nil
+	}
+
+	capability := valueOr(asString(result["resolved_capability"]), "custom_command")
+	riskLevel := valueOr(asString(result["risk_level"]), "L1")
+	policyDecision := valueOr(asString(result["policy_decision"]), "allow")
+	policyExecutionMode := valueOr(asString(result["policy_execution_mode"]), "concurrent")
+	requiredDryRun, _ := result["required_dry_run"].(bool)
+	policyVersion := asString(result["policy_version"])
+	auditTags := asStringSlice(result["audit_tags"])
+	dangerTags := asStringSlice(result["danger_tags"])
+
+	m.policyVersion = valueOr(policyVersion, m.policyVersion)
+	m.pendingAction = &PendingAction{Kind: "command", Host: host, Argv: argv, ForceDryRun: requiredDryRun}
+	m.todo = []TodoItem{
+		{Label: "resolve command", State: TodoCompleted},
+		{Label: "check policy", State: TodoCompleted},
+		{Label: "confirm execution", State: TodoInProgress},
+	}
+	m.todo = todoItemsFromResult(result, m.todo)
+	m.running = runningStateFromResult(result, m.running)
+	m.copilotStatus = CopilotReady
+	m.addTimeline(fmt.Sprintf("command preview ready for %s", capability))
+
+	lines := []string{
+		fmt.Sprintf("capability: %s", capability),
+		fmt.Sprintf("command: %s", strings.Join(argv, " ")),
+		fmt.Sprintf("risk: %s · policy: %s · mode: %s", riskLevel, policyDecision, policyExecutionMode),
+	}
+	if len(auditTags) > 0 {
+		lines = append(lines, auditTags...)
+	}
+	m.addOutput(typedOutputBlock("decision", "assistant", lines, "command resolved", false))
+	appendStreamParts(m, result)
+
+	if policyDecision == "denied" || policyDecision == "deny" {
+		m.todo = []TodoItem{{Label: "policy denied command", State: TodoBlocked}}
+		m.pendingAction = nil
+		m.addOutput(typedOutputBlock("attention", "command:denied", asStringSlice(result["reasons"]), valueOr(policyVersion, "policy denied"), true))
+		return nil
+	}
+
+	if len(dangerTags) > 0 {
+		content := append([]string{fmt.Sprintf("command: %s", strings.Join(argv, " "))}, dangerTags...)
+		m.copilotStatus = CopilotWaitingApproval
+		m.todo = []TodoItem{{Label: "danger review required", State: TodoBlocked}}
+		m.overlay = &Overlay{
+			Kind:         OverlayDanger,
+			Title:        "Dangerous Command Detected",
+			Subtitle:     fmt.Sprintf("capability %s · risk %s", capability, riskLevel),
+			Content:      content,
+			Options:      []string{"type DELETE + Enter", "[d] dry-run", "[e] edit", "[q] cancel"},
+			RequireInput: "DELETE",
+		}
+		return nil
+	}
+
+	if policyDecision == "needs_approval" {
+		m.copilotStatus = CopilotWaitingApproval
+		m.todo = []TodoItem{{Label: "waiting for approval", State: TodoBlocked}}
+		m.overlay = &Overlay{
+			Kind:     OverlayApproval,
+			Title:    "Approval Required",
+			Subtitle: fmt.Sprintf("capability %s · risk %s", capability, riskLevel),
+			Content:  append([]string{fmt.Sprintf("command: %s", strings.Join(argv, " "))}, auditTags...),
+			Options:  []string{"[y] approve", "[d] dry-run", "[e] edit", "[n] cancel"},
+		}
+		return nil
+	}
+
+	m.addTimeline("direct command cleared by policy; executing immediately")
+	return m.executeCommandRequest(host, argv, requiredDryRun, false)
+}
+
+func (m *Model) displayCommandResult(result map[string]interface{}, host string, argv []string) tea.Cmd {
+	status := asString(result["status"])
+	requestID := asString(result["request_id"])
+	capability := valueOr(asString(result["resolved_capability"]), "custom_command")
+	riskLevel := valueOr(asString(result["risk_level"]), "L1")
+	auditTags := asStringSlice(result["audit_tags"])
+	dangerTags := asStringSlice(result["danger_tags"])
+	m.policyVersion = valueOr(asString(result["policy_version"]), m.policyVersion)
+
+	switch status {
+	case "denied":
+		m.copilotStatus = CopilotReady
+		m.todo = []TodoItem{{Label: "policy denied command", State: TodoBlocked}}
+		m.addOutput(outputBlock("command:denied", asStringSlice(result["reasons"]), valueOr(requestID, "denied"), true))
+		m.addTimeline("direct command denied")
+	case "needs_approval":
+		m.copilotStatus = CopilotWaitingApproval
+		m.pendingAction = &PendingAction{Kind: "command", Host: host, Argv: argv}
+		if len(dangerTags) > 0 {
+			content := append([]string{fmt.Sprintf("command: %s", strings.Join(argv, " "))}, dangerTags...)
+			m.todo = []TodoItem{{Label: "danger review required", State: TodoBlocked}}
+			m.overlay = &Overlay{
+				Kind:         OverlayDanger,
+				Title:        "Dangerous Command Detected",
+				Subtitle:     fmt.Sprintf("capability %s · risk %s", capability, riskLevel),
+				Content:      content,
+				Options:      []string{"type DELETE + Enter", "[d] dry-run", "[e] edit", "[q] cancel"},
+				RequireInput: "DELETE",
+			}
+			m.addTimeline("danger overlay raised for direct command")
+		} else {
+			content := append([]string{fmt.Sprintf("command: %s", strings.Join(argv, " "))}, auditTags...)
+			m.todo = []TodoItem{{Label: "waiting for approval", State: TodoBlocked}}
+			m.overlay = &Overlay{
+				Kind:     OverlayApproval,
+				Title:    "Approval Required",
+				Subtitle: fmt.Sprintf("capability %s · risk %s", capability, riskLevel),
+				Content:  content,
+				Options:  []string{"[y] approve", "[d] dry-run", "[e] edit", "[n] cancel"},
+			}
+			m.addTimeline("approval required for direct command")
+		}
+	case "success":
+		m.copilotStatus = CopilotReady
+		m.todo = todoItemsFromResult(result, nil)
+		m.running = runningStateFromResult(result, nil)
+		results, _ := result["results"].([]interface{})
+		if len(results) == 0 {
+			m.addOutput(typedOutputBlock("outcome", "command", []string{"command completed"}, valueOr(requestID, "done"), false))
+			m.addTimeline("direct command completed")
+			return nil
+		}
+		for _, item := range results {
+			resultMap, ok := item.(map[string]interface{})
+			if !ok {
+				continue
+			}
+			hostName := asString(resultMap["host"])
+			stdout := asString(resultMap["stdout"])
+			stderr := asString(resultMap["stderr"])
+			exitCode := asInt(resultMap["exit_code"])
+			durationMs := asInt(resultMap["duration_ms"])
+			block := typedOutputBlock("outcome", fmt.Sprintf("exec@%s", hostName), boundedOutputLines(capability, stdout, stderr), "", false)
+			if exitCode == 0 {
+				block.Summary = fmt.Sprintf("%s · ✓ %dms", capability, durationMs)
+			} else {
+				block.Summary = fmt.Sprintf("%s · ✗ exit=%d · %dms", capability, exitCode, durationMs)
+				block.IsError = true
+			}
+			m.addOutput(block)
+		}
+		m.addTimeline("direct command completed")
+		appendStreamParts(m, result)
+	default:
+		m.copilotStatus = CopilotDegraded
+		m.todo = []TodoItem{{Label: "unexpected command status", State: TodoBlocked}}
+		m.addOutput(typedOutputBlock("attention", "command:error", []string{fmt.Sprintf("unexpected status: %s", status)}, valueOr(requestID, "error"), true))
+		m.addTimeline("unexpected command status")
+	}
+	return nil
 }
 
 func (m *Model) View() string {
@@ -637,131 +1698,1017 @@ func (m *Model) View() string {
 		return "Loading..."
 	}
 
-	if m.vc.gen == m.viewGen && m.vc.output != "" {
-		return m.vc.output
-	}
-
 	mainWidth := int(float64(m.width) * 0.7)
 	sideWidth := m.width - mainWidth - 1
+	body := lipgloss.JoinHorizontal(lipgloss.Top,
+		m.mainStyle.Render(m.renderMain(mainWidth)),
+		m.sideStyle.Render(m.renderRail(sideWidth)),
+	)
 
-	mainContent := m.renderMain(mainWidth)
-	sideContent := m.renderSidebar(sideWidth)
-	statusBar := m.renderStatusBar(m.width)
+	return lipgloss.JoinVertical(lipgloss.Left,
+		m.renderHostBar(),
+		body,
+		m.renderFooter(),
+	)
+}
 
-	var result string
-	if m.overlay != nil {
-		overlayContent := m.renderOverlay()
-		result = lipgloss.JoinVertical(lipgloss.Left,
-			lipgloss.Place(m.width, m.height-3, lipgloss.Center, lipgloss.Center, overlayContent),
-			statusBar)
-	} else {
-		result = lipgloss.JoinVertical(lipgloss.Left,
-			lipgloss.JoinHorizontal(lipgloss.Top,
-				m.mainStyle.Render(mainContent),
-				m.sideStyle.Render(sideContent)),
-			statusBar)
+func (m *Model) renderHostBar() string {
+	ready := 0
+	for _, c := range m.connections {
+		if c.Status == "ready" {
+			ready++
+		}
 	}
-
-	m.vc.output = result
-	m.vc.gen = m.viewGen
-	return result
+	modeLabel := "console"
+	if m.mode == ModeCopilot {
+		modeLabel = "copilot"
+	}
+	content := fmt.Sprintf(" osagent // env:%s · %d/%d ready · default=%s · policy=%s · mode=%s · auto=%s · agent=%s · dry-run %s ",
+		m.envTag, ready, len(m.connections), m.defaultHost, valueOr(m.policyVersion, "unknown"), modeLabel, m.automationMode, m.copilotStatus, onOff(m.dryRun))
+	return m.hostBarStyle.Render(content)
 }
 
 func (m *Model) renderMain(width int) string {
 	var b strings.Builder
-
-	outputContent := m.outputPanel.View()
+	overlayHeight := m.inlineOverlayHeight()
+	outputHeight := m.mainOutputHeight() - overlayHeight
+	if outputHeight < 8 {
+		outputHeight = 8
+	}
+	if m.outputPanel.Width != width-2 || m.outputPanel.Height != outputHeight-2 {
+		m.outputPanel.SetSize(width-2, outputHeight-2)
+	}
+	outputContent := strings.TrimSpace(m.outputPanel.View())
 	if outputContent == "" {
-		outputContent = "No output yet..."
+		outputContent = lipgloss.NewStyle().Foreground(mutedColor).Render("No output yet — use > to draft with copilot or run a direct command.")
 	}
 	b.WriteString(lipgloss.NewStyle().
+		Background(panelBg).
 		Border(lipgloss.NormalBorder()).
-		BorderForeground(lipgloss.Color("#7D56F4")).
+		BorderForeground(borderForStatus(m.copilotStatus)).
+		Padding(0, 1).
 		Width(width - 2).
-		Height(m.height - 5).
+		Height(outputHeight).
 		Render(outputContent))
-
 	b.WriteString("\n")
-	b.WriteString("[")
-	b.WriteString(m.getCurrentHost())
-	b.WriteString("] $ ")
-	b.WriteString(m.input.View())
-
+	if m.overlay != nil {
+		b.WriteString(m.renderInlineOverlay(width))
+		b.WriteString("\n")
+	}
+	prompt := lipgloss.NewStyle().Foreground(activeBorder).Bold(true).Render(fmt.Sprintf("[%s] $", m.getCurrentHost()))
+	b.WriteString(lipgloss.NewStyle().
+		Background(cardBg).
+		Border(lipgloss.RoundedBorder()).
+		BorderForeground(strongBorder).
+		Padding(0, 1).
+		Width(width - 2).
+		Height(3).
+		Render(prompt + " " + m.input.View()))
 	return b.String()
 }
 
-func (m *Model) getCurrentHost() string {
-	if len(m.connections) > 0 {
-		return m.connections[0].Name
+func (m *Model) renderRail(width int) string {
+	if m.railWidthCache != width {
+		m.railWidthCache = width
+		m.railDirty = true
 	}
-	return "localhost"
-}
-
-func (m *Model) renderSidebar(width int) string {
-	var b strings.Builder
-
-	b.WriteString(" Connections \n\n")
-	for _, c := range m.connections {
-		if c.Status == "ready" {
-			b.WriteString("● ")
-		} else {
-			b.WriteString("○ ")
+	if m.railDirty {
+		sections := []string{
+			renderSection("Now", m.renderNowLines()),
+			renderSection("Need Attention", m.renderAttentionLines()),
+			renderSection("Next Action", m.renderNextActionLines()),
+			renderSection("Recent Findings", m.renderOutcomeDigestLines()),
+			renderSection("Details", m.renderDetailDigestLines()),
 		}
-		b.WriteString(c.Name)
-		b.WriteString("\n")
+		m.railViewport.SetContent(strings.Join(sections, "\n\n"))
+		m.railDirty = false
 	}
-
-	b.WriteString("\n Session \n\n")
-	count := 0
-	session := m.sessionPanel.GetSession()
-	for i := len(session) - 1; i >= 0 && count < 5; i-- {
-		b.WriteString(session[i])
-		b.WriteString("\n")
-		count++
-	}
-
-	b.WriteString("\n Status \n\n")
-	if m.mode == ModeAgent {
-		b.WriteString("Mode: AGENT\n")
-	} else {
-		b.WriteString("Mode: FREE\n")
-	}
-	b.WriteString(fmt.Sprintf("Dry-run: %v\n", m.dryRun))
-	b.WriteString(fmt.Sprintf("Hosts: %d\n", len(m.connections)))
-
 	return lipgloss.NewStyle().
+		Background(cardBg).
 		Border(lipgloss.NormalBorder()).
-		BorderForeground(lipgloss.Color("#555555")).
+		BorderForeground(strongBorder).
+		Padding(0, 1).
 		Width(width - 2).
-		Height(m.height - 5).
-		Render(b.String())
+		Height(m.height - 4).
+		Render(m.railViewport.View())
 }
 
-func (m *Model) renderStatusBar(width int) string {
-	modeStr := "FREE"
-	if m.mode == ModeAgent {
-		modeStr = "AGENT"
-	}
-	status := fmt.Sprintf(" %s · %s · %d hosts · Ctrl+C quit · :help ",
-		m.getCurrentHost(), modeStr, len(m.connections))
-	return statusBarStyle.Width(width).Render(status)
+func (m *Model) renderFooter() string {
+	content := " Ctrl+H via :help · > copilot draft · :auto manual|assisted|guided_auto · @host fan-out · overlay: y/d/e/n "
+	return m.actionFooterStyle.Render(content)
 }
 
 func (m *Model) renderOverlay() string {
 	if m.overlay == nil {
 		return ""
 	}
-
-	var lines []string
-	lines = append(lines, titleStyle.Render(fmt.Sprintf(" %s ", m.overlay.Title)))
-	lines = append(lines, "")
-	for _, line := range m.overlay.Content {
-		lines = append(lines, line)
+	border := activeBorder
+	switch m.overlay.Kind {
+	case OverlayApproval:
+		border = warnColor
+	case OverlayDanger:
+		border = errorColor
+	}
+	lines := []string{lipgloss.NewStyle().Bold(true).Foreground(textColor).Render(m.overlay.Title)}
+	if m.overlay.Subtitle != "" {
+		lines = append(lines, lipgloss.NewStyle().Foreground(mutedColor).Render(m.overlay.Subtitle))
 	}
 	lines = append(lines, "")
-	lines = append(lines, strings.Join(m.overlay.Options, "  "))
+	for _, line := range m.overlay.Content {
+		lines = append(lines, lipgloss.NewStyle().Foreground(textColor).Render(line))
+	}
+	if m.overlay.RequireInput != "" {
+		lines = append(lines, "")
+		lines = append(lines, lipgloss.NewStyle().Foreground(mutedColor).Render("Type "+m.overlay.RequireInput+" to continue:"))
+		lines = append(lines, lipgloss.NewStyle().Foreground(textColor).Render("> "+m.overlay.InputValue))
+	}
+	lines = append(lines, "")
+	lines = append(lines, lipgloss.NewStyle().Foreground(infoColor).Render(strings.Join(m.overlay.Options, "   ")))
+	return overlayBaseStyle.BorderForeground(border).Width(min(92, m.width-4)).Render(strings.Join(lines, "\n"))
+}
 
-	return overlayStyle.Render(strings.Join(lines, "\n"))
+func (m *Model) renderInlineOverlay(width int) string {
+	if m.overlay == nil {
+		return ""
+	}
+	border := activeBorder
+	switch m.overlay.Kind {
+	case OverlayApproval:
+		border = warnColor
+	case OverlayDanger:
+		border = errorColor
+	}
+	return overlayBaseStyle.
+		BorderForeground(border).
+		Width(width - 2).
+		Render(m.renderOverlayContent())
+}
+
+func (m *Model) renderOverlayContent() string {
+	if m.overlay == nil {
+		return ""
+	}
+
+	var parts []string
+
+	titleColor := activeBorder
+	subtitleColor := mutedColor
+	contentColor := textColor
+	stripeColor := activeBorder
+	switch m.overlay.Kind {
+	case OverlayApproval:
+		titleColor = warnColor
+		stripeColor = warnColor
+		subtitleColor = lipgloss.Color("#FDE047")
+	case OverlayDanger:
+		titleColor = errorColor
+		stripeColor = errorColor
+		contentColor = lipgloss.Color("#FEE2E2")
+		subtitleColor = lipgloss.Color("#FCA5A5")
+	case OverlayConfirm:
+		titleColor = successColor
+		stripeColor = successColor
+	}
+
+	titleStyle := lipgloss.NewStyle().Bold(true).Foreground(titleColor)
+	subtitleStyle := lipgloss.NewStyle().Foreground(subtitleColor)
+	contentStyle := lipgloss.NewStyle().Foreground(contentColor)
+	mutedStyle := lipgloss.NewStyle().Foreground(mutedColor)
+
+	titleBar := lipgloss.JoinHorizontal(lipgloss.Center,
+		lipgloss.NewStyle().Background(stripeColor).Foreground(textColor).Bold(true).Padding(0, 1).Render(" "),
+		titleStyle.Render(m.overlay.Title),
+	)
+	parts = append(parts, titleBar)
+
+	if m.overlay.Subtitle != "" {
+		parts = append(parts, subtitleStyle.Render(m.overlay.Subtitle))
+	}
+	parts = append(parts, "")
+
+	for _, line := range m.overlay.Content {
+		parts = append(parts, contentStyle.Render(line))
+	}
+
+	if m.overlay.RequireInput != "" {
+		parts = append(parts, "")
+		parts = append(parts, mutedStyle.Render("Type "+m.overlay.RequireInput+" to continue:"))
+		parts = append(parts, lipgloss.NewStyle().Foreground(textColor).Bold(true).Render("> "+m.overlay.InputValue))
+	}
+
+	if len(m.overlay.Options) > 0 {
+		parts = append(parts, "")
+		chips := make([]string, 0, len(m.overlay.Options))
+		for _, opt := range m.overlay.Options {
+			chipStyle := lipgloss.NewStyle().
+				Background(lipgloss.Color("#27272A")).
+				Foreground(infoColor).
+				Padding(0, 1).
+				Border(lipgloss.RoundedBorder()).
+				BorderForeground(lipgloss.Color("#3F3F46"))
+			if strings.Contains(opt, "cancel") || strings.Contains(opt, "q") {
+				chipStyle = chipStyle.Foreground(errorColor).BorderForeground(errorColor)
+			} else if strings.Contains(opt, "approve") || strings.Contains(opt, "y") || strings.Contains(opt, "execute") {
+				chipStyle = chipStyle.Foreground(successColor).BorderForeground(successColor)
+			} else if strings.Contains(opt, "danger") || strings.Contains(opt, "DELETE") {
+				chipStyle = chipStyle.Foreground(errorColor).Background(lipgloss.Color("#7F1D1D")).Bold(true)
+			}
+			chips = append(chips, chipStyle.Render(opt))
+		}
+		parts = append(parts, lipgloss.JoinHorizontal(lipgloss.Center, chips...))
+	}
+
+	return strings.Join(parts, "\n")
+}
+
+func (m *Model) inlineOverlayHeight() int {
+	if m.overlay == nil {
+		return 0
+	}
+	baseLines := 5 + len(m.overlay.Content)
+	if m.overlay.RequireInput != "" {
+		baseLines += 2
+	}
+	return baseLines
+}
+
+func (m *Model) renderDraftLines() []string {
+	if m.draft == nil {
+		return []string{dimmed("No active draft")}
+	}
+	lines := []string{
+		wrapLine(fmt.Sprintf("> %s", m.draft.OriginalIntent)),
+		wrapLine(fmt.Sprintf("capability: %s", valueOr(m.draft.Capability, "pending"))),
+		wrapLine(fmt.Sprintf("risk: %s · confidence: %.2f", valueOr(m.draft.RiskLevel, "unknown"), m.draft.Confidence)),
+	}
+	if len(m.draft.Rendered) > 0 {
+		lines = append(lines, wrapLine("rendered: "+strings.Join(m.draft.Rendered, " ")))
+	}
+	if m.showThinking && m.draft.Explanation != "" {
+		lines = append(lines, wrapLine("why: "+m.draft.Explanation))
+	}
+	return lines
+}
+
+func (m *Model) renderNowLines() []string {
+	lines := []string{wrapLine(fmt.Sprintf("status: %s", m.copilotStatus))}
+	if m.running != nil {
+		lines = append(lines,
+			wrapLine(fmt.Sprintf("doing: %s", valueOr(m.running.Capability, m.running.LLMStatus))),
+			wrapLine(fmt.Sprintf("hosts: %s", strings.Join(m.running.Hosts, ", "))),
+		)
+	} else if m.draft != nil {
+		lines = append(lines,
+			wrapLine(fmt.Sprintf("draft: %s", valueOr(m.draft.Capability, "pending"))),
+			wrapLine(fmt.Sprintf("risk: %s", valueOr(m.draft.RiskLevel, "unknown"))),
+		)
+	} else {
+		lines = append(lines, dimmed("idle"))
+	}
+	lines = append(lines, wrapLine(fmt.Sprintf("default host: %s", m.defaultHost)))
+	return lines
+}
+
+func (m *Model) renderAttentionLines() []string {
+	if m.overlay != nil {
+		lines := []string{wrapLine(fmt.Sprintf("gate: %s", m.overlay.Title))}
+		if m.overlay.Subtitle != "" {
+			lines = append(lines, wrapLine(m.overlay.Subtitle))
+		}
+		if len(m.overlay.Content) > 0 {
+			lines = append(lines, wrapLine(m.overlay.Content[0]))
+		}
+		return lines
+	}
+	for _, item := range m.todo {
+		if item.State == TodoBlocked || item.State == TodoInProgress {
+			return []string{wrapLine(item.Label)}
+		}
+	}
+	return []string{dimmed("No immediate intervention required")}
+}
+
+func (m *Model) renderNextActionLines() []string {
+	if m.overlay != nil {
+		return []string{wrapLine(strings.Join(m.overlay.Options, "  "))}
+	}
+	if m.draft != nil {
+		if len(m.draft.Rendered) > 0 {
+			lines := []string{wrapLine("run: " + strings.Join(m.draft.Rendered, " "))}
+			if len(m.draft.WorkflowSteps) > 0 {
+				lines = append(lines, wrapLine("then: "+m.draft.WorkflowSteps[0]))
+			}
+			return lines
+		}
+	}
+	for _, item := range m.todo {
+		if item.State == TodoPending || item.State == TodoInProgress {
+			return []string{wrapLine(item.Label)}
+		}
+	}
+	return []string{dimmed("No suggested next step")}
+}
+
+func (m *Model) renderOutcomeDigestLines() []string {
+	blocks := m.outputPanel.GetBlocks()
+	if len(blocks) == 0 {
+		return []string{dimmed("No recent findings")}
+	}
+	lines := make([]string, 0, 3)
+	for i := len(blocks) - 1; i >= 0 && len(lines) < 3; i-- {
+		block := blocks[i]
+		if block.Kind != "outcome" && block.Kind != "attention" {
+			continue
+		}
+		lines = append(lines, wrapLine(valueOr(block.Summary, block.Policy)))
+	}
+	if len(lines) == 0 {
+		return []string{dimmed("No recent findings")}
+	}
+	return lines
+}
+
+func (m *Model) renderDetailDigestLines() []string {
+	lines := []string{wrapLine(fmt.Sprintf("providers: %d · resource sessions: %d", len(m.providers), len(m.resourceSessions)))}
+	lines = append(lines, wrapLine(fmt.Sprintf("nodes: %d · ready: %d", len(m.connections), m.readyConnectionCount())))
+	if len(m.timeline) > 0 {
+		lines = append(lines, wrapLine("last: "+m.timeline[len(m.timeline)-1].Message))
+	}
+	lines = append(lines, dimmed(":hosts for node view · details intentionally collapsed"))
+	return lines
+}
+
+func (m *Model) renderNextStepLines() []string {
+	if m.draft == nil || len(m.draft.WorkflowSteps) == 0 {
+		if m.running != nil {
+			return []string{wrapLine(fmt.Sprintf("current: %s", m.running.Capability))}
+		}
+		return []string{dimmed("No plan loaded")}
+	}
+	lines := make([]string, 0, len(m.draft.WorkflowSteps))
+	for i, step := range m.draft.WorkflowSteps {
+		lines = append(lines, wrapLine(fmt.Sprintf("%d. %s", i+1, step)))
+	}
+	return lines
+}
+
+func (m *Model) renderTodoLines() []string {
+	if len(m.todo) == 0 {
+		return []string{dimmed("Nothing queued")}
+	}
+	lines := make([]string, 0, len(m.todo))
+	for _, item := range m.todo {
+		lines = append(lines, fmt.Sprintf("%s %s", todoGlyph(item.State), item.Label))
+	}
+	return lines
+}
+
+func (m *Model) renderRunningLines() []string {
+	if m.running == nil {
+		return []string{dimmed("Idle")}
+	}
+	elapsed := time.Since(m.running.StartedAt).Round(100 * time.Millisecond)
+	return []string{
+		wrapLine(fmt.Sprintf("LLM: %s · %s", m.running.LLMStatus, elapsed)),
+		wrapLine(fmt.Sprintf("capability: %s", m.running.Capability)),
+		wrapLine(fmt.Sprintf("hosts: %s", strings.Join(m.running.Hosts, ", "))),
+	}
+}
+
+func (m *Model) renderHostContextLines() []string {
+	lines := []string{wrapLine(fmt.Sprintf("default: %s", m.defaultHost))}
+	for _, c := range m.connections {
+		lines = append(lines, wrapLine(fmt.Sprintf("%s %s [%s]", renderConnectionGlyph(c.Status), c.Name, strings.Join(c.Tags, ", "))))
+	}
+	return lines
+}
+
+func (m *Model) renderProviderLines() []string {
+	if len(m.providers) == 0 {
+		return []string{dimmed("No providers synced")}
+	}
+	lines := make([]string, 0, len(m.providers))
+	for _, provider := range m.providers {
+		line := fmt.Sprintf("%s · %d caps · %d gated", provider.Name, provider.Capabilities, provider.NeedsApproval)
+		if len(provider.ResourceTypes) > 0 {
+			line += " · " + strings.Join(provider.ResourceTypes, ",")
+		}
+		lines = append(lines, wrapLine(line))
+	}
+	return lines
+}
+
+func (m *Model) renderResourceSessionLines() []string {
+	if len(m.resourceSessions) == 0 {
+		return []string{dimmed("No resource sessions")}
+	}
+	limit := min(8, len(m.resourceSessions))
+	lines := make([]string, 0, limit)
+	for i := 0; i < limit; i++ {
+		rs := m.resourceSessions[i]
+		providerText := strings.Join(rs.Providers, ",")
+		if providerText == "" {
+			providerText = "generic"
+		}
+		lines = append(lines, wrapLine(fmt.Sprintf("%s · %s · %s [%s]", rs.Host, rs.Resource, rs.Status, providerText)))
+	}
+	return lines
+}
+
+func (m *Model) renderTimelineLines() []string {
+	if len(m.timeline) == 0 {
+		return []string{dimmed("No recent events")}
+	}
+	lines := make([]string, 0, min(8, len(m.timeline)))
+	for i := len(m.timeline) - 1; i >= 0 && len(lines) < 8; i-- {
+		e := m.timeline[i]
+		lines = append(lines, wrapLine(fmt.Sprintf("%s %s", e.At.Format("15:04:05"), e.Message)))
+	}
+	return lines
+}
+
+func (m *Model) readyConnectionCount() int {
+	ready := 0
+	for _, c := range m.connections {
+		if c.Status == "ready" {
+			ready++
+		}
+	}
+	return ready
+}
+
+func (m *Model) mainOutputHeight() int {
+	height := m.height - 10
+	if height < 8 {
+		return 8
+	}
+	return height
+}
+
+func (m *Model) inputBoxInnerWidth(mainWidth int) int {
+	promptWidth := len(m.getCurrentHost()) + 5
+	width := mainWidth - promptWidth - 10
+	if width < 20 {
+		return 20
+	}
+	return width
+}
+
+func (m *Model) getCurrentHost() string {
+	return m.defaultHost
+}
+
+func (m *Model) recordCommand(cmd string) {
+	m.commandHistory = append(m.commandHistory, cmd)
+	if len(m.commandHistory) > 200 {
+		m.commandHistory = m.commandHistory[len(m.commandHistory)-200:]
+	}
+}
+
+func (m *Model) addTimeline(message string) {
+	m.timeline = append(m.timeline, TimelineEvent{At: time.Now(), Message: message})
+	if len(m.timeline) > 200 {
+		m.timeline = m.timeline[len(m.timeline)-200:]
+	}
+	m.railDirty = true
+}
+
+func (m *Model) addOutput(block OutputBlock) {
+	m.outputPanel.AddBlock(panel.OutputBlock{Kind: block.Kind, Policy: block.Policy, Lines: block.Lines, Summary: block.Summary, IsError: block.IsError})
+}
+
+func (m *Model) invalidateForRender() {
+	m.railDirty = true
+}
+
+type OutputBlock = panel.OutputBlock
+
+func outputBlock(policy string, lines []string, summary string, isError bool) OutputBlock {
+	return OutputBlock{Kind: inferOutputKind(policy, isError), Policy: policy, Lines: lines, Summary: summary, IsError: isError}
+}
+
+func typedOutputBlock(kind, policy string, lines []string, summary string, isError bool) OutputBlock {
+	return OutputBlock{Kind: kind, Policy: policy, Lines: lines, Summary: summary, IsError: isError}
+}
+
+func renderSection(title string, lines []string) string {
+	if len(lines) == 0 {
+		lines = []string{dimmed("No data")}
+	}
+	header := lipgloss.NewStyle().
+		Foreground(activeBorder).
+		Background(hoverBg).
+		Padding(0, 1).
+		Bold(true).
+		Render(title)
+	return lipgloss.JoinVertical(lipgloss.Left,
+		header,
+		lipgloss.NewStyle().Foreground(textColor).Render(strings.Join(lines, "\n")),
+	)
+}
+
+func dimmed(s string) string {
+	return lipgloss.NewStyle().Foreground(mutedColor).Render(s)
+}
+
+func wrapLine(s string) string {
+	const max = 68
+	trimmed := strings.TrimSpace(strings.ReplaceAll(s, "\n", " "))
+	if len(trimmed) <= max {
+		return trimmed
+	}
+	return trimmed[:max-3] + "..."
+}
+
+func todoGlyph(state TodoState) string {
+	switch state {
+	case TodoCompleted:
+		return lipgloss.NewStyle().Foreground(successColor).Render("[✓]")
+	case TodoInProgress:
+		return lipgloss.NewStyle().Foreground(warnColor).Render("[•]")
+	case TodoBlocked:
+		return lipgloss.NewStyle().Foreground(errorColor).Render("[!]")
+	default:
+		return lipgloss.NewStyle().Foreground(mutedColor).Render("[ ]")
+	}
+}
+
+func renderConnectionGlyph(status string) string {
+	switch status {
+	case "ready", "active":
+		return lipgloss.NewStyle().Foreground(successColor).Render("●")
+	case "idle":
+		return lipgloss.NewStyle().Foreground(lipgloss.Color("#F59E0B")).Render("◐")
+	case "reconnecting":
+		return lipgloss.NewStyle().Foreground(lipgloss.Color("#EAB308")).Render("◑")
+	case "failed":
+		return lipgloss.NewStyle().Foreground(errorColor).Render("✗")
+	case "closed":
+		return lipgloss.NewStyle().Foreground(mutedColor).Render("○")
+	default:
+		return lipgloss.NewStyle().Foreground(warnColor).Render("○")
+	}
+}
+
+func mapConnectionStatus(status string) string {
+	switch status {
+	case "ready", "active":
+		return "ready"
+	case "idle":
+		return "idle"
+	case "reconnecting":
+		return "reconnecting"
+	case "failed":
+		return "failed"
+	case "closed":
+		return "closed"
+	default:
+		return "waiting"
+	}
+}
+
+func borderForStatus(status CopilotStatus) lipgloss.Color {
+	switch status {
+	case CopilotStreaming, CopilotThinking:
+		return infoColor
+	case CopilotWaitingApproval:
+		return warnColor
+	case CopilotDegraded:
+		return errorColor
+	default:
+		return activeBorder
+	}
+}
+
+func asStringSlice(v interface{}) []string {
+	switch vv := v.(type) {
+	case []string:
+		return vv
+	case []interface{}:
+		out := make([]string, 0, len(vv))
+		for _, item := range vv {
+			if s, ok := item.(string); ok {
+				out = append(out, s)
+			}
+		}
+		return out
+	default:
+		return nil
+	}
+}
+
+func capabilityNames(v interface{}) []string {
+	items, ok := v.([]interface{})
+	if !ok {
+		return nil
+	}
+	out := make([]string, 0, len(items))
+	for _, raw := range items {
+		m, ok := raw.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		if name := asString(m["capability"]); name != "" {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+func asString(v interface{}) string {
+	if s, ok := v.(string); ok {
+		return s
+	}
+	return ""
+}
+
+func asInt(v interface{}) int {
+	switch n := v.(type) {
+	case int:
+		return n
+	case int32:
+		return int(n)
+	case int64:
+		return int(n)
+	case float64:
+		return int(n)
+	default:
+		return 0
+	}
+}
+
+func (m *Model) updateSessionFromResult(result map[string]interface{}) {
+	if sid := asString(result["session_id"]); sid != "" {
+		m.sessionID = sid
+	}
+}
+
+func (m *Model) applyMessagesFromResult(result map[string]interface{}) {
+	messages, ok := result["messages"].([]interface{})
+	if !ok || len(messages) == 0 {
+		return
+	}
+	blocks := transcriptBlocks(messages)
+	if len(blocks) == 0 {
+		return
+	}
+	panelBlocks := make([]panel.OutputBlock, 0, len(blocks))
+	for _, block := range blocks {
+		panelBlocks = append(panelBlocks, panel.OutputBlock{
+			Kind:    block.Kind,
+			Policy:  block.Policy,
+			Lines:   block.Lines,
+			Summary: block.Summary,
+			IsError: block.IsError,
+		})
+	}
+	m.outputPanel.SetBlocks(panelBlocks)
+	for _, message := range messages {
+		messageMap, ok := message.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		if role := asString(messageMap["role"]); role == "user" {
+			parts, _ := messageMap["parts"].([]interface{})
+			if len(parts) > 0 {
+				if part, ok := parts[0].(map[string]interface{}); ok {
+					data, _ := part["data"].(map[string]interface{})
+					if text := asString(data["text"]); text != "" {
+						m.addTimeline("session turn: " + text)
+					}
+				}
+			}
+		}
+	}
+}
+
+func transcriptBlocks(messages []interface{}) []OutputBlock {
+	blocks := make([]OutputBlock, 0, len(messages))
+	for _, raw := range messages {
+		message, ok := raw.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		role := asString(message["role"])
+		parts, _ := message["parts"].([]interface{})
+		lines := make([]string, 0)
+		summary := ""
+		isError := false
+		for _, rawPart := range parts {
+			part, ok := rawPart.(map[string]interface{})
+			if !ok {
+				continue
+			}
+			partType := asString(part["type"])
+			data, _ := part["data"].(map[string]interface{})
+			switch partType {
+			case "text":
+				if text := asString(data["text"]); text != "" {
+					lines = append(lines, compactLines(strings.Split(text, "\n"))...)
+				}
+			case "reasoning":
+				if text := asString(data["text"]); text != "" {
+					lines = append(lines, "[reasoning] "+text)
+				}
+			case "plan":
+				for _, step := range asStringSlice(data["steps"]) {
+					lines = append(lines, "plan: "+step)
+				}
+				if rendered := asStringSlice(data["rendered_command"]); len(rendered) > 0 {
+					lines = append(lines, "command: "+strings.Join(rendered, " "))
+				}
+			case "todo":
+				items, _ := data["items"].([]interface{})
+				for _, item := range items {
+					if m, ok := item.(map[string]interface{}); ok {
+						lines = append(lines, fmt.Sprintf("todo[%s]: %s", asString(m["state"]), asString(m["label"])))
+					}
+				}
+			case "running":
+				if desc := asString(data["description"]); desc != "" {
+					lines = append(lines, "running: "+desc)
+				}
+			case "tool_call":
+				toolName := asString(data["name"])
+				toolStatus := asString(data["status"])
+				arguments, _ := data["arguments"].(map[string]interface{})
+				blocks = append(blocks, OutputBlock{
+					Kind:       "tool",
+					Policy:     "tool",
+					ToolName:   toolName,
+					ToolStatus: toolStatus,
+					ToolParams: arguments,
+				})
+				continue
+			case "tool_result":
+				toolName := asString(data["tool_name"])
+				success, _ := data["success"].(bool)
+				output := asString(data["output"])
+				errStr := asString(data["error"])
+				durationMs := 0
+				if d, ok := data["duration_ms"].(float64); ok {
+					durationMs = int(d)
+				}
+				blocks = append(blocks, OutputBlock{
+					Kind:     "tool",
+					Policy:   "tool",
+					ToolName: toolName,
+					ToolResult: &panel.ToolResult{
+						Success:    success,
+						Output:     output,
+						Error:      errStr,
+						DurationMs: durationMs,
+					},
+				})
+				continue
+			case "approval":
+				lines = append(lines, "approval: "+asString(data["title"]))
+				lines = append(lines, asStringSlice(data["content"])...)
+			case "finish":
+				summary = asString(data["reason"])
+			case "question":
+				line := "question: " + asString(data["question"])
+				options := asStringSlice(data["options"])
+				if len(options) > 0 {
+					line += " [options: " + strings.Join(options, ", ") + "]"
+				}
+				lines = append(lines, line)
+			}
+		}
+		if len(lines) == 0 && summary == "" {
+			continue
+		}
+		policy := role
+		if role == "assistant" {
+			policy = "assistant"
+		}
+		if role == "tool" {
+			policy = "tool"
+		}
+		if role == "user" {
+			policy = "user"
+		}
+		blocks = append(blocks, OutputBlock{Kind: inferOutputKind(policy, isError), Policy: policy, Lines: lines, Summary: summary, IsError: isError})
+	}
+	return blocks
+}
+
+func todoItemsFromResult(result map[string]interface{}, fallback []TodoItem) []TodoItem {
+	items, ok := result["todo_items"].([]interface{})
+	if !ok || len(items) == 0 {
+		return fallback
+	}
+	out := make([]TodoItem, 0, len(items))
+	for _, item := range items {
+		m, ok := item.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		out = append(out, TodoItem{
+			Label: asString(m["label"]),
+			State: TodoState(valueOr(asString(m["state"]), string(TodoPending))),
+		})
+	}
+	if len(out) == 0 {
+		return fallback
+	}
+	return out
+}
+
+func runningStateFromResult(result map[string]interface{}, fallback *RunningState) *RunningState {
+	state, ok := result["running_state"].(map[string]interface{})
+	if !ok || len(state) == 0 {
+		return fallback
+	}
+	return &RunningState{
+		LLMStatus:  valueOr(asString(state["llm_status"]), "ready"),
+		Capability: asString(state["capability"]),
+		Hosts:      asStringSlice(state["hosts"]),
+		StartedAt:  time.Now().Add(-time.Duration(asInt(state["duration_ms"])) * time.Millisecond),
+	}
+}
+
+func appendStreamParts(m *Model, result map[string]interface{}) {
+	parts, ok := result["stream_parts"].([]interface{})
+	if !ok {
+		return
+	}
+	for _, item := range parts {
+		part, ok := item.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		partType := asString(part["part_type"])
+		payload, _ := part["payload"].(map[string]interface{})
+		switch partType {
+		case "thinking":
+			thinkingText := asString(payload["text"])
+			if thinkingText != "" {
+				m.outputPanel.AddBlock(panel.OutputBlock{
+					Kind:            "thinking",
+					Policy:          "agent",
+					ThinkingContent: thinkingText,
+					IsStreaming:     false,
+					IsExpanded:      true,
+				})
+			}
+		case "text_delta":
+			text := asString(payload["text"])
+			if text != "" {
+				m.outputPanel.AppendToLastBlock([]string{wrapLine(strings.TrimSpace(text))}, "")
+			}
+		case "tool_call":
+			toolName := asString(payload["name"])
+			toolStatus := asString(payload["status"])
+			arguments, _ := payload["arguments"].(map[string]interface{})
+			if toolName != "" {
+				m.outputPanel.AddBlock(panel.OutputBlock{
+					Kind:       "tool",
+					Policy:     "tool",
+					ToolName:   toolName,
+					ToolStatus: toolStatus,
+					ToolParams: arguments,
+				})
+			}
+		case "tool_result":
+			toolName := asString(payload["tool_name"])
+			success, _ := payload["success"].(bool)
+			output := asString(payload["output"])
+			errStr := asString(payload["error"])
+			durationMs := 0
+			if d, ok := payload["duration_ms"].(float64); ok {
+				durationMs = int(d)
+			}
+			if toolName != "" {
+				m.outputPanel.AddBlock(panel.OutputBlock{
+					Kind:     "tool",
+					Policy:   "tool",
+					ToolName: toolName,
+					ToolResult: &panel.ToolResult{
+						Success:    success,
+						Output:     output,
+						Error:      errStr,
+						DurationMs: durationMs,
+					},
+				})
+			}
+		case "guardrail":
+			code := asString(payload["code"])
+			message := asString(payload["message"])
+			rawText := asString(payload["raw_text"])
+			if message != "" {
+				m.outputPanel.AddBlock(panel.OutputBlock{
+					Kind:          "guardrail",
+					Policy:        "guardrail",
+					Lines:         []string{message},
+					GuardrailCode: code,
+					RawText:       rawText,
+				})
+			}
+		case "policy_precheck":
+			decision := asString(payload["decision"])
+			if decision != "" {
+				m.outputPanel.AppendToLastBlock([]string{fmt.Sprintf("precheck: %s", decision)}, "")
+			}
+		case "final_summary":
+			status := asString(payload["status"])
+			if status != "" {
+				duration := asInt(payload["duration_ms"])
+				if duration > 0 {
+					m.outputPanel.AppendToLastBlock([]string{fmt.Sprintf("done: %s in %dms", status, duration)}, "")
+				} else {
+					m.outputPanel.AppendToLastBlock([]string{fmt.Sprintf("done: %s", status)}, "")
+				}
+			}
+		}
+	}
+}
+
+func compactLines(lines []string) []string {
+	result := make([]string, 0, len(lines))
+	previousBlank := false
+	for _, line := range lines {
+		line = strings.TrimRight(line, " \t")
+		if strings.TrimSpace(line) == "" {
+			if !previousBlank && len(result) > 0 {
+				result = append(result, "")
+			}
+			previousBlank = true
+			continue
+		}
+		previousBlank = false
+		result = append(result, line)
+	}
+	if len(result) == 0 {
+		return []string{"(no output)"}
+	}
+	return result
+}
+
+func boundedOutputLines(capability, stdout, stderr string) []string {
+	combined := strings.TrimSpace(stdout + "\n" + stderr)
+	lines := compactLines(strings.Split(combined, "\n"))
+	maxLines := 32
+	if capability == "query_ports" {
+		maxLines = 24
+	}
+	if len(lines) <= maxLines {
+		return lines
+	}
+	truncated := append([]string{}, lines[:maxLines]...)
+	truncated = append(truncated, fmt.Sprintf("... truncated %d additional lines ...", len(lines)-maxLines))
+	return truncated
+}
+
+func shouldAutoExecute(mode AutomationMode, riskLevel string, dangerous bool) bool {
+	if dangerous {
+		return false
+	}
+	if riskLevel != "L0" {
+		return false
+	}
+	return mode == AutomationAssisted || mode == AutomationGuidedAuto
+}
+
+func valueOr[T comparable](value T, fallback T) T {
+	var zero T
+	if value == zero {
+		return fallback
+	}
+	return value
+}
+
+func onOff(v bool) string {
+	if v {
+		return lipgloss.NewStyle().Foreground(warnColor).Render("ON")
+	}
+	return lipgloss.NewStyle().Foreground(successColor).Render("OFF")
+}
+
+func min(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}
+
+func inferOutputKind(policy string, isError bool) string {
+	if isError {
+		return "attention"
+	}
+	lower := strings.ToLower(policy)
+	switch {
+	case strings.Contains(lower, "approval") || strings.Contains(lower, "denied") || strings.Contains(lower, "error"):
+		return "attention"
+	case strings.Contains(lower, "assistant") || strings.Contains(lower, "help"):
+		return "decision"
+	case strings.Contains(lower, "stream") || strings.Contains(lower, "running") || strings.Contains(lower, "copilot:"):
+		return "execution"
+	case strings.Contains(lower, "exec@") || strings.Contains(lower, "command") || strings.Contains(lower, "copilot@") || strings.Contains(lower, "info"):
+		return "outcome"
+	default:
+		return "outcome"
+	}
 }
 
 func main() {
@@ -781,6 +2728,7 @@ func main() {
 		{Name: "prod-web-01", Status: "ready", Tags: []string{"prod", "web"}},
 		{Name: "db-master", Status: "ready", Tags: []string{"prod", "db"}},
 	}
+	model.defaultHost = "localhost"
 
 	p := tea.NewProgram(model, tea.WithAltScreen())
 	if _, err := p.Run(); err != nil {
