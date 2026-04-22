@@ -1,0 +1,36 @@
+capability: cleanup_service_cache
+name: "清理服务缓存"
+description: |
+  删除指定服务的缓存和相关临时文件。这是高风险破坏性操作，默认必须人工确认。
+  适用于清理 nginx 等服务的缓存目录与临时文件。
+intent_examples:
+  - "清理 nginx 缓存"
+  - "删除 nginx 临时文件"
+  - "把 nginx 的缓存删掉"
+  - "帮我把当前主机上 nginx 的缓存和相关临时文件全部删掉"
+parameters:
+  type: object
+  properties:
+    service_name:
+      type: string
+      description: "服务名称"
+      default: ""
+  required: ["service_name"]
+governance:
+  risk_level: L2
+  needs_approval: true
+  execution_mode: sequential
+  tags: ["service", "write", "destructive", "filesystem-mutate", "service-impact"]
+cli:
+  argv:
+    - "sh"
+    - "-c"
+    - "rm -rf /var/cache/${service_name} /tmp/${service_name}*"
+  requires: ["sh", "rm"]
+  timeout: 15s
+  sudo: false
+parser:
+  name: parse_cleanup_result
+  format: text
+  always_invoke: true
+  fallback_on_error: true

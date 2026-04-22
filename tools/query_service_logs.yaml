@@ -1,0 +1,48 @@
+capability: query_service_logs
+name: "查看服务日志"
+description: |
+  查看 systemd 服务的最近日志，支持指定条数和是否持续跟随。
+  常用于排查服务启动失败、重启异常、健康检查失败等问题。
+intent_examples:
+  - "看看 nginx 日志"
+  - "查看 sshd 最近日志"
+  - "查询服务报错日志"
+  - "journalctl 看一下 nginx"
+parameters:
+  type: object
+  properties:
+    service_name:
+      type: string
+      description: "服务名称"
+      default: ""
+    lines:
+      type: integer
+      description: "返回最近多少行日志"
+      default: 100
+      minimum: 10
+      maximum: 500
+  required: ["service_name"]
+governance:
+  risk_level: L0
+  needs_approval: false
+  execution_mode: concurrent
+  tags: ["service", "logs", "read_only"]
+cli:
+  argv:
+    - "journalctl"
+    - "-u"
+    - "${service_name}"
+    - "-n"
+    - "${lines}"
+    - "--no-pager"
+  requires: ["journalctl"]
+  timeout: 15s
+  sudo: false
+  fallback:
+    argv: ["sh", "-c", "tail -n ${lines} /var/log/${service_name}.log"]
+    requires: ["sh", "tail"]
+parser:
+  name: parse_journal_output
+  format: text
+  always_invoke: true
+  fallback_on_error: true

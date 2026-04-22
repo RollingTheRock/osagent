@@ -19,6 +19,9 @@ const (
 	TypeExecRequest
 	TypeExecResponse
 	TypeExecProgress
+	TypeStreamPart
+	TypeTodoUpdate
+	TypeRunningUpdate
 	TypeIntentRequest
 	TypeIntentResponse
 	TypeHostListRequest
@@ -53,6 +56,7 @@ type PolicyEvalResponse struct {
 	RequestID          string   `json:"request_id"`
 	Decision           string   `json:"decision"`
 	DenyReasons        []string `json:"deny_reasons"`
+	DangerTags         []string `json:"danger_tags"`
 	EffectiveRiskLevel string   `json:"effective_risk_level"`
 	ExecutionMode      string   `json:"execution_mode"`
 	RequiredDryRun     bool     `json:"required_dry_run"`
@@ -107,6 +111,94 @@ type EnvironmentProfile struct {
 	Binaries         map[string]bool `json:"binaries"`
 	ProbedAt         int64           `json:"probed_at"`
 	ProbeError       string          `json:"probe_error"`
+}
+
+type TodoState string
+
+const (
+	TodoPending    TodoState = "pending"
+	TodoInProgress TodoState = "in_progress"
+	TodoCompleted  TodoState = "completed"
+	TodoBlocked    TodoState = "blocked"
+)
+
+type TodoItem struct {
+	ID         string    `json:"id"`
+	Label      string    `json:"label"`
+	State      TodoState `json:"state"`
+	Capability string    `json:"capability"`
+	Hosts      []string  `json:"hosts"`
+}
+
+type RunningState struct {
+	RequestID   string   `json:"request_id"`
+	LLMStatus   string   `json:"llm_status"`
+	Capability  string   `json:"capability"`
+	Hosts       []string `json:"hosts"`
+	DurationMs  int64    `json:"duration_ms"`
+	Description string   `json:"description"`
+}
+
+type CapabilityBinding struct {
+	Capability    string `json:"capability"`
+	Provider      string `json:"provider"`
+	RiskLevel     string `json:"risk_level"`
+	NeedsApproval bool   `json:"needs_approval"`
+	ExecutionMode string `json:"execution_mode"`
+	Description   string `json:"description"`
+}
+
+type ResourceSnapshot struct {
+	ResourceID   string   `json:"resource_id"`
+	ResourceType string   `json:"resource_type"`
+	NodeID       string   `json:"node_id"`
+	ConnectionID string   `json:"connection_id,omitempty"`
+	Status       string   `json:"status"`
+	Capabilities []string `json:"capabilities"`
+	SessionIDs   []string `json:"session_ids,omitempty"`
+}
+
+type NodeSnapshot struct {
+	NodeID       string              `json:"node_id"`
+	Host         string              `json:"host"`
+	Label        string              `json:"label"`
+	ConnectionID string              `json:"connection_id,omitempty"`
+	EnvTag       string              `json:"env_tag"`
+	DryRun       bool                `json:"dry_run"`
+	Readiness    string              `json:"readiness"`
+	Status       string              `json:"status"`
+	Capabilities []CapabilityBinding `json:"capabilities"`
+	Resources    []ResourceSnapshot  `json:"resources"`
+	SessionIDs   []string            `json:"session_ids"`
+	CreatedAt    float64             `json:"created_at"`
+	UpdatedAt    float64             `json:"updated_at"`
+}
+
+type ProviderSnapshot struct {
+	Provider                  string   `json:"provider"`
+	ResourceTypes             []string `json:"resource_types"`
+	Capabilities              []string `json:"capabilities"`
+	NeedsApprovalCapabilities []string `json:"needs_approval_capabilities"`
+}
+
+type ResourceSessionSnapshot struct {
+	ResourceSessionID string   `json:"resource_session_id"`
+	SessionID         string   `json:"session_id"`
+	NodeID            string   `json:"node_id"`
+	Host              string   `json:"host"`
+	ResourceID        string   `json:"resource_id"`
+	ResourceType      string   `json:"resource_type"`
+	ConnectionID      string   `json:"connection_id,omitempty"`
+	ProviderNames     []string `json:"provider_names"`
+	Status            string   `json:"status"`
+	CreatedAt         float64  `json:"created_at"`
+	UpdatedAt         float64  `json:"updated_at"`
+}
+
+type StreamPart struct {
+	RequestID string                 `json:"request_id"`
+	PartType  string                 `json:"part_type"`
+	Payload   map[string]interface{} `json:"payload"`
 }
 
 func WriteMessage(conn net.Conn, msgType MessageType, payload interface{}) error {

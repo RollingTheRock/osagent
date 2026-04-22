@@ -61,7 +61,14 @@ func (e *PolicyEngine) loadPolicies() error {
 	var opts []func(*rego.Rego)
 	var contents []string
 
-	opts = append(opts, rego.Query("data.osagent.risk"))
+	opts = append(opts, rego.Query(`{
+		"decision": data.osagent.risk.decision,
+		"deny_reasons": data.osagent.risk.deny_reasons,
+		"effective_risk_level": data.osagent.risk.effective_risk_level,
+		"execution_mode": data.osagent.risk.execution_mode,
+		"required_dry_run": data.osagent.risk.required_dry_run,
+		"audit_tags": data.osagent.risk.audit_tags
+	}`))
 
 	for _, file := range files {
 		data, err := os.ReadFile(file)
@@ -142,12 +149,15 @@ func (e *PolicyEngine) Evaluate(req *protocol.PolicyEvalRequest) *protocol.Polic
 	e.mu.RUnlock()
 
 	resp := &protocol.PolicyEvalResponse{
-		RequestID:     req.RequestID,
-		Decision:      "allow",
-		DenyReasons:   []string{},
-		AuditTags:     []string{},
-		PolicyVersion: version,
-		EvaluatedAtMs: time.Now().UnixMilli(),
+		RequestID:          req.RequestID,
+		Decision:           "allow",
+		DenyReasons:        []string{},
+		DangerTags:         detectDangerTags(req),
+		EffectiveRiskLevel: req.RiskLevel,
+		ExecutionMode:      defaultExecutionMode(req),
+		AuditTags:          []string{},
+		PolicyVersion:      version,
+		EvaluatedAtMs:      time.Now().UnixMilli(),
 	}
 
 	input := map[string]interface{}{
@@ -178,7 +188,15 @@ func (e *PolicyEngine) Evaluate(req *protocol.PolicyEvalRequest) *protocol.Polic
 		return resp
 	}
 
-	result := rs[0].Bindings
+	var result map[string]interface{}
+	if len(rs[0].Expressions) > 0 {
+		if value, ok := rs[0].Expressions[0].Value.(map[string]interface{}); ok {
+			result = value
+		}
+	}
+	if result == nil {
+		result = rs[0].Bindings
+	}
 
 	if v, ok := result["decision"]; ok {
 		if s, ok := v.(string); ok {
@@ -224,7 +242,122 @@ func (e *PolicyEngine) Evaluate(req *protocol.PolicyEvalRequest) *protocol.Polic
 		}
 	}
 
+	if v, ok := result["danger_tags"]; ok {
+		if arr, ok := v.([]interface{}); ok {
+			for _, t := range arr {
+				if s, ok := t.(string); ok && !containsString(resp.DangerTags, s) {
+					resp.DangerTags = append(resp.DangerTags, s)
+				}
+			}
+		}
+	}
+
+	applySafetyFallbacks(resp, req)
+
 	return resp
+}
+
+func applySafetyFallbacks(resp *protocol.PolicyEvalResponse, req *protocol.PolicyEvalRequest) {
+	if resp.EffectiveRiskLevel == "" {
+		resp.EffectiveRiskLevel = req.RiskLevel
+	}
+
+	if resp.ExecutionMode == "" {
+		resp.ExecutionMode = defaultExecutionMode(req)
+	}
+
+	if req.RiskLevel == "L2" && resp.Decision == "allow" {
+		resp.Decision = "needs_approval"
+		if !containsString(resp.AuditTags, "policy:approval.l2_auto") {
+			resp.AuditTags = append(resp.AuditTags, "policy:approval.l2_auto")
+		}
+	}
+
+	if len(resp.DangerTags) > 0 && !containsString(resp.AuditTags, "policy:danger.manual_gate") {
+		resp.AuditTags = append(resp.AuditTags, "policy:danger.manual_gate")
+	}
+}
+
+func defaultExecutionMode(req *protocol.PolicyEvalRequest) string {
+	if req.RiskLevel == "L2" {
+		return "sequential"
+	}
+	for _, tag := range req.Tags {
+		lower := strings.ToLower(tag)
+		if strings.Contains(lower, "destructive") || strings.Contains(lower, "write") {
+			return "sequential"
+		}
+	}
+	return "concurrent"
+}
+
+func detectDangerTags(req *protocol.PolicyEvalRequest) []string {
+	tags := make([]string, 0)
+	for _, tag := range req.Tags {
+		lower := strings.ToLower(tag)
+		if strings.Contains(lower, "destructive") || strings.Contains(lower, "irreversible") || strings.Contains(lower, "service-impact") || strings.Contains(lower, "filesystem-mutate") || strings.Contains(lower, "write") {
+			if !containsString(tags, lower) {
+				tags = append(tags, lower)
+			}
+		}
+	}
+
+	argv := extractArgv(req.Parameters)
+	joined := strings.ToLower(strings.Join(argv, " "))
+	patterns := []struct {
+		tag   string
+		match string
+	}{
+		{tag: "destructive-delete", match: "rm -rf"},
+		{tag: "destructive-delete", match: "-delete"},
+		{tag: "service-impact", match: "systemctl restart"},
+		{tag: "package-mutate", match: "apt remove"},
+		{tag: "package-mutate", match: "dnf remove"},
+		{tag: "package-mutate", match: "yum erase"},
+		{tag: "network-mutate", match: "iptables"},
+		{tag: "network-mutate", match: "firewall-cmd"},
+		{tag: "network-mutate", match: "ufw"},
+		{tag: "storage-mutate", match: "mkfs"},
+		{tag: "storage-mutate", match: "lvremove"},
+	}
+
+	for _, pattern := range patterns {
+		if strings.Contains(joined, pattern.match) && !containsString(tags, pattern.tag) {
+			tags = append(tags, pattern.tag)
+		}
+	}
+
+	return tags
+}
+
+func extractArgv(parameters map[string]interface{}) []string {
+	value, ok := parameters["argv"]
+	if !ok {
+		return nil
+	}
+	switch arr := value.(type) {
+	case []string:
+		return arr
+	case []interface{}:
+		out := make([]string, 0, len(arr))
+		for _, item := range arr {
+			if s, ok := item.(string); ok {
+				out = append(out, s)
+			}
+		}
+		return out
+	default:
+		return nil
+	}
+}
+
+func containsString(values []string, target string) bool {
+	for _, value := range values {
+		if value == target {
+			return true
+		}
+	}
+	return false
 }
 
 func (e *PolicyEngine) GetVersion() string {

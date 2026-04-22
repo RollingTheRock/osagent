@@ -1,0 +1,30 @@
+capability: query_memory_usage
+name: "查看内存使用"
+description: |
+  查看当前主机的物理内存和交换分区使用情况，用于排查内存紧张、swap 抖动等问题。
+intent_examples:
+  - "看看内存用了多少"
+  - "查看内存使用情况"
+  - "free 一下"
+  - "检查 swap 使用"
+parameters:
+  type: object
+  properties: {}
+  required: []
+governance:
+  risk_level: L0
+  needs_approval: false
+  execution_mode: concurrent
+  tags: ["memory", "read_only"]
+cli:
+  argv:
+    - "free"
+    - "-h"
+  requires: ["free"]
+  timeout: 10s
+  sudo: false
+parser:
+  name: parse_free_output
+  format: table
+  always_invoke: true
+  fallback_on_error: true

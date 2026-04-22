@@ -1,0 +1,30 @@
+capability: query_firewall_status
+name: "查看防火墙状态"
+description: |
+  查询主机当前防火墙状态和规则摘要，用于排查端口访问受限或策略异常问题。
+intent_examples:
+  - "看看防火墙状态"
+  - "检查 iptables 规则"
+  - "查看 firewall-cmd 配置"
+parameters:
+  type: object
+  properties: {}
+  required: []
+governance:
+  risk_level: L0
+  needs_approval: false
+  execution_mode: concurrent
+  tags: ["network", "firewall", "read_only"]
+cli:
+  argv:
+    - "sh"
+    - "-c"
+    - "nft list ruleset 2>/dev/null || firewall-cmd --list-all 2>/dev/null || iptables -S 2>/dev/null || ufw status 2>/dev/null || echo 'no firewall tool available'"
+  requires: ["sh"]
+  timeout: 15s
+  sudo: false
+parser:
+  name: parse_firewall_status
+  format: text
+  always_invoke: true
+  fallback_on_error: true

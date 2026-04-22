@@ -4,12 +4,16 @@ description: |
   查看本机所有 TCP/UDP 监听端口及其对应的进程信息。
   仅读取网络状态，不修改任何配置。
   需要 root 权限才能查看所有进程的 PID/名称。
-  例如：看看哪些端口在听、80 端口谁占的、查本机监听服务。
+  例如：看看哪些端口在听、80 端口谁占的、查本机监听服务、查看当前所有监控的端口。
 intent_examples:
   - "看看哪些端口在听"
   - "80 端口谁占的"
   - "查本机监听服务"
   - "netstat 一下"
+  - "查看当前所有监控的端口"
+  - "查看当前所有监听的端口"
+  - "看看现在都有哪些端口在监听"
+  - "查一下当前开放监听端口"
 parameters:
   type: object
   properties:
@@ -33,8 +37,10 @@ cli:
   argv:
     - "ss"
     - "-tulpn"
-    - when: "${protocol} != 'all'"
-      value: "-${protocol}"
+    - when: "${protocol} == 'tcp'"
+      value: "-t"
+    - when: "${protocol} == 'udp'"
+      value: "-u"
     - when: "${port}"
       value: "sport = :${port}"
   requires: ["ss"]

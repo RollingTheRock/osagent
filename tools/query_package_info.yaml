@@ -1,0 +1,34 @@
+capability: query_package_info
+name: "查询软件包信息"
+description: |
+  查询软件包是否已安装、版本信息和来源，用于排查依赖、升级和环境差异问题。
+intent_examples:
+  - "看看 nginx 装了没"
+  - "查询 openssl 版本"
+  - "查一下软件包信息"
+parameters:
+  type: object
+  properties:
+    package_name:
+      type: string
+      description: "软件包名称"
+      default: ""
+  required: ["package_name"]
+governance:
+  risk_level: L0
+  needs_approval: false
+  execution_mode: concurrent
+  tags: ["package", "read_only"]
+cli:
+  argv:
+    - "sh"
+    - "-c"
+    - "dpkg -l ${package_name} 2>/dev/null || rpm -qi ${package_name} 2>/dev/null || apk info ${package_name} 2>/dev/null || echo 'package not found'"
+  requires: ["sh"]
+  timeout: 15s
+  sudo: false
+parser:
+  name: parse_package_info
+  format: text
+  always_invoke: true
+  fallback_on_error: true
