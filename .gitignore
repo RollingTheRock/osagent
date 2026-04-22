@@ -1,0 +1,15 @@
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+
+# Compiled binaries
+bin/
+tui
+policy
+
+# Development environment
+.dev/
+
+# External projects
+xpipe/
