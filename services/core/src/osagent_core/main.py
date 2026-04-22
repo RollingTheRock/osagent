@@ -7,14 +7,22 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
-from typing import List, Optional, Dict, Any
+from typing import List, Optional, Dict, Any, AsyncGenerator
 import uvicorn
+import json
+import asyncio
 
 from osagent_core.registry import ToolRegistry
 from osagent_core.uds_client import UDSClient
 from osagent_core.orchestrator import Orchestrator
+from osagent_core.agent_loop import AgentLoop
 from osagent_core.llm_client import LLMClient
+from osagent_core.node_registry import NodeRegistry
+from osagent_core.connection_registry import ConnectionRegistry
+from osagent_core.provider_registry import ProviderRegistry
+from osagent_core.resource_session_store import ResourceSessionStore
 
 logging.basicConfig(
     level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s"
@@ -24,19 +32,42 @@ logger = logging.getLogger(__name__)
 app = FastAPI(title="osagent-core", version="0.1.0")
 
 orchestrator: Optional[Orchestrator] = None
+agent_loop: Optional[AgentLoop] = None
+node_registry: Optional[NodeRegistry] = None
+connection_registry: Optional[ConnectionRegistry] = None
+provider_registry: Optional[ProviderRegistry] = None
+resource_session_store: Optional[ResourceSessionStore] = None
 
 
 class IntentRequest(BaseModel):
     text: str
+    session_id: Optional[str] = None
     target_hosts: List[str] = ["localhost"]
     dry_run: bool = False
+    env_tag: str = "dev"
+    user: str = "osagent"
+    danger_acknowledged: bool = False
 
 
 class ExecuteRequest(BaseModel):
     capability: str
+    session_id: Optional[str] = None
     parameters: Dict[str, Any] = {}
     target_hosts: List[str] = ["localhost"]
     dry_run: bool = False
+    env_tag: str = "dev"
+    user: str = "osagent"
+    danger_acknowledged: bool = False
+
+
+class CommandRequest(BaseModel):
+    argv: List[str]
+    session_id: Optional[str] = None
+    target_hosts: List[str] = ["localhost"]
+    dry_run: bool = False
+    env_tag: str = "dev"
+    user: str = "osagent"
+    danger_acknowledged: bool = False
 
 
 class IntentParseResponse(BaseModel):
@@ -49,15 +80,137 @@ class IntentParseResponse(BaseModel):
 class Response(BaseModel):
     status: str
     request_id: str
+    session_id: Optional[str] = None
     message: Optional[str] = None
     results: Optional[List[dict]] = None
     total_duration_ms: Optional[int] = None
     policy_version: Optional[str] = None
+    reasons: List[str] = []
+    audit_tags: List[str] = []
+    danger_tags: List[str] = []
+    resolved_capability: Optional[str] = None
+    risk_level: Optional[str] = None
+    execution_mode: Optional[str] = None
+    todo_items: List[Dict[str, Any]] = []
+    running_state: Optional[Dict[str, Any]] = None
+    stream_parts: List[Dict[str, Any]] = []
+    messages: List[Dict[str, Any]] = []
+
+
+class PreviewResponse(BaseModel):
+    status: str
+    request_id: str
+    session_id: Optional[str] = None
+    message: Optional[str] = None
+    text: Optional[str] = None
+    capability: Optional[str] = None
+    confidence: float = 0.0
+    parameters: Dict[str, Any] = {}
+    explanation: Optional[str] = None
+    risk_level: Optional[str] = None
+    tags: List[str] = []
+    rendered_command: List[str] = []
+    workflow_steps: List[str] = []
+    target_hosts: List[str] = []
+    dry_run: bool = False
+    policy_decision: str = "allow"
+    policy_execution_mode: str = "concurrent"
+    required_dry_run: bool = False
+    policy_version: str = ""
+    audit_tags: List[str] = []
+    danger_tags: List[str] = []
+    todo_items: List[Dict[str, Any]] = []
+    running_state: Optional[Dict[str, Any]] = None
+    stream_parts: List[Dict[str, Any]] = []
+    messages: List[Dict[str, Any]] = []
+
+
+class CommandPreviewResponse(BaseModel):
+    status: str
+    request_id: str
+    session_id: Optional[str] = None
+    argv: List[str] = []
+    resolved_capability: str = "custom_command"
+    parameters: Dict[str, Any] = {}
+    risk_level: str = "L1"
+    tags: List[str] = []
+    target_hosts: List[str] = []
+    dry_run: bool = False
+    policy_decision: str = "allow"
+    policy_execution_mode: str = "concurrent"
+    required_dry_run: bool = False
+    policy_version: str = ""
+    audit_tags: List[str] = []
+    danger_tags: List[str] = []
+    todo_items: List[Dict[str, Any]] = []
+    running_state: Optional[Dict[str, Any]] = None
+    stream_parts: List[Dict[str, Any]] = []
+    messages: List[Dict[str, Any]] = []
+
+
+class SessionResponse(BaseModel):
+    session: Dict[str, Any]
+
+
+class MessagesResponse(BaseModel):
+    session_id: str
+    messages: List[Dict[str, Any]]
+
+
+class NodeListResponse(BaseModel):
+    nodes: List[Dict[str, Any]]
+
+
+class NodeResponse(BaseModel):
+    node: Dict[str, Any]
+
+
+class ProviderListResponse(BaseModel):
+    providers: List[Dict[str, Any]]
+
+
+class ResourceSessionListResponse(BaseModel):
+    resource_sessions: List[Dict[str, Any]]
+
+
+class ResourceSessionActionRequest(BaseModel):
+    resource_session_id: str
+    action: str
+    parameters: Optional[Dict[str, Any]] = None
+
+
+class ResourceSessionActionResponse(BaseModel):
+    result: Dict[str, Any]
+
+
+class APIKeyRequest(BaseModel):
+    api_key: str
+
+
+@app.post("/config/apikey")
+async def set_api_key(request: APIKeyRequest):
+    global agent_loop
+    if not agent_loop:
+        raise HTTPException(status_code=503, detail="Service not ready")
+
+    agent_loop.llm.api_key = request.api_key
+    os.environ["KIMI_API_KEY"] = request.api_key
+
+    if agent_loop.llm.is_available():
+        return {"status": "ok", "message": "API key configured"}
+    else:
+        raise HTTPException(status_code=400, detail="Invalid API key format")
 
 
 @app.on_event("startup")
 async def startup():
-    global orchestrator
+    global \
+        orchestrator, \
+        agent_loop, \
+        node_registry, \
+        connection_registry, \
+        provider_registry, \
+        resource_session_store
 
     home_dir = Path.home()
     tools_dir = home_dir / "dev" / "ttyd" / "tools"
@@ -68,9 +221,48 @@ async def startup():
     policy_client = UDSClient(policy_socket)
     exec_client = UDSClient(exec_socket)
     llm_client = LLMClient()
+    capability_bindings = registry.list_capability_bindings()
 
     orchestrator = Orchestrator(registry, policy_client, exec_client, llm_client)
+    agent_loop = AgentLoop(llm_client, registry, policy_client, exec_client)
+    node_registry = NodeRegistry()
+    connection_registry = ConnectionRegistry()
+    provider_registry = ProviderRegistry(capability_bindings)
+    resource_session_store = ResourceSessionStore()
     logger.info("osagent-core started")
+
+
+def _sync_runtime_hosts(
+    target_hosts: List[str],
+    env_tag: str,
+    dry_run: bool,
+    session_id: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    if not orchestrator or not node_registry or not connection_registry:
+        return []
+    capability_bindings = orchestrator.registry.list_capability_bindings()
+    nodes = node_registry.sync_hosts(
+        target_hosts,
+        env_tag=env_tag,
+        capabilities=capability_bindings,
+        dry_run=dry_run,
+    )
+    bound_nodes: List[Dict[str, Any]] = []
+    for node in nodes:
+        connection = connection_registry.acquire(
+            node["host"],
+            node["node_id"],
+            session_id=session_id,
+            env_tag=env_tag,
+        )
+        bound = node_registry.bind_connection(node["node_id"], connection)
+        bound_nodes.append(bound or node)
+    if session_id and provider_registry and resource_session_store:
+        for node in bound_nodes:
+            resource_session_store.ensure_sessions(
+                session_id, node, provider_registry.list_providers()
+            )
+    return bound_nodes
 
 
 @app.get("/health")
@@ -78,28 +270,326 @@ async def health():
     return {"status": "ok", "version": "0.1.0"}
 
 
-@app.post("/intent", response_model=Response)
-async def process_intent(request: IntentRequest):
+@app.post("/session/start", response_model=SessionResponse)
+async def start_session(request: IntentRequest):
+    if not orchestrator or not node_registry:
+        raise HTTPException(status_code=503, detail="Service not ready")
+
+    default_host = request.target_hosts[0] if request.target_hosts else "localhost"
+    session = orchestrator.session_store.create_session(
+        default_host=default_host,
+        target_hosts=request.target_hosts,
+        dry_run=request.dry_run,
+    )
+    _sync_runtime_hosts(
+        request.target_hosts,
+        request.env_tag,
+        request.dry_run,
+        session["session_id"],
+    )
+    node_ids = node_registry.attach_session(session["session_id"], request.target_hosts)
+    session = (
+        orchestrator.session_store.update_session(
+            session["session_id"], node_ids=node_ids
+        )
+        or session
+    )
+    return SessionResponse(session=session)
+
+
+@app.get("/session/{session_id}/messages", response_model=MessagesResponse)
+async def get_session_messages(session_id: str):
     if not orchestrator:
         raise HTTPException(status_code=503, detail="Service not ready")
 
-    result = orchestrator.process_intent(
-        request.text, request.target_hosts, request.dry_run
+    session = orchestrator.session_store.get_session(session_id)
+    if not session:
+        raise HTTPException(status_code=404, detail="Session not found")
+
+    return MessagesResponse(
+        session_id=session_id,
+        messages=orchestrator.message_store.list_messages(session_id),
+    )
+
+
+@app.get("/session/{session_id}", response_model=SessionResponse)
+async def get_session(session_id: str):
+    if not orchestrator:
+        raise HTTPException(status_code=503, detail="Service not ready")
+
+    session = orchestrator.session_store.get_session(session_id)
+    if not session:
+        raise HTTPException(status_code=404, detail="Session not found")
+    return SessionResponse(session=session)
+
+
+@app.get("/nodes", response_model=NodeListResponse)
+async def list_nodes():
+    if not node_registry:
+        raise HTTPException(status_code=503, detail="Service not ready")
+    return NodeListResponse(nodes=node_registry.list_nodes())
+
+
+@app.get("/nodes/{node_id}", response_model=NodeResponse)
+async def get_node(node_id: str):
+    if not node_registry:
+        raise HTTPException(status_code=503, detail="Service not ready")
+    node = node_registry.get_node(node_id)
+    if not node:
+        raise HTTPException(status_code=404, detail="Node not found")
+    return NodeResponse(node=node)
+
+
+@app.get("/providers", response_model=ProviderListResponse)
+async def list_providers():
+    if not provider_registry:
+        raise HTTPException(status_code=503, detail="Service not ready")
+    return ProviderListResponse(providers=provider_registry.list_providers())
+
+
+@app.get("/resource-sessions", response_model=ResourceSessionListResponse)
+async def list_resource_sessions(session_id: Optional[str] = None):
+    if not resource_session_store:
+        raise HTTPException(status_code=503, detail="Service not ready")
+    return ResourceSessionListResponse(
+        resource_sessions=resource_session_store.list_sessions(session_id)
+    )
+
+
+@app.post("/resource-sessions/action", response_model=ResourceSessionActionResponse)
+async def apply_resource_session_action(request: ResourceSessionActionRequest):
+    if not resource_session_store:
+        raise HTTPException(status_code=503, detail="Service not ready")
+    result = resource_session_store.apply_action(
+        request.resource_session_id, request.action, request.parameters
+    )
+    if result is None:
+        raise HTTPException(status_code=404, detail="Resource session not found")
+    if "error" in result:
+        raise HTTPException(status_code=400, detail=result["error"])
+    return ResourceSessionActionResponse(result=result)
+
+
+@app.post("/intent", response_model=Response)
+async def process_intent(request: IntentRequest):
+    if not agent_loop or not node_registry:
+        raise HTTPException(status_code=503, detail="Service not ready")
+
+    _sync_runtime_hosts(
+        request.target_hosts,
+        request.env_tag,
+        request.dry_run,
+        request.session_id,
+    )
+
+    result = agent_loop.process(
+        request.session_id or "default",
+        request.text,
+        request.target_hosts,
+        request.dry_run,
+        request.env_tag,
+        request.user,
     )
 
     return Response(**result)
+
+
+@app.post("/intent/preview", response_model=PreviewResponse)
+async def preview_intent(request: IntentRequest):
+    if not agent_loop or not node_registry:
+        raise HTTPException(status_code=503, detail="Service not ready")
+
+    _sync_runtime_hosts(
+        request.target_hosts,
+        request.env_tag,
+        request.dry_run,
+        request.session_id,
+    )
+
+    result = agent_loop.process(
+        request.session_id or "default",
+        request.text,
+        request.target_hosts,
+        request.dry_run,
+        request.env_tag,
+        request.user,
+    )
+
+    return PreviewResponse(**result)
+
+
+@app.post("/intent/stream")
+async def process_intent_stream(request: IntentRequest):
+    if not agent_loop or not node_registry:
+        raise HTTPException(status_code=503, detail="Service not ready")
+
+    _sync_runtime_hosts(
+        request.target_hosts,
+        request.env_tag,
+        request.dry_run,
+        request.session_id,
+    )
+
+    async def event_generator() -> AsyncGenerator[str, None]:
+        request_id = f"req_{int(asyncio.get_event_loop().time() * 1000)}"
+
+        yield f"data: {json.dumps({'part_type': 'thinking', 'payload': {'text': f'Analyzing: {request.text}', 'is_streaming': True}})}\n\n"
+        await asyncio.sleep(0.1)
+
+        result = agent_loop.process(
+            request.session_id or "default",
+            request.text,
+            request.target_hosts,
+            request.dry_run,
+            request.env_tag,
+            request.user,
+        )
+
+        stream_parts = result.get("stream_parts", [])
+        for part in stream_parts:
+            yield f"data: {json.dumps(part)}\n\n"
+            await asyncio.sleep(0.05)
+
+        yield f"data: {json.dumps({'part_type': 'final_summary', 'payload': {'status': result.get('status', 'completed'), 'request_id': request_id}})}\n\n"
+        yield "data: [DONE]\n\n"
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@app.post("/intent/preview/stream")
+async def preview_intent_stream(request: IntentRequest):
+    if not agent_loop or not node_registry:
+        raise HTTPException(status_code=503, detail="Service not ready")
+
+    _sync_runtime_hosts(
+        request.target_hosts,
+        request.env_tag,
+        request.dry_run,
+        request.session_id,
+    )
+
+    async def event_generator() -> AsyncGenerator[str, None]:
+        request_id = f"req_{int(asyncio.get_event_loop().time() * 1000)}"
+
+        yield f"data: {json.dumps({'part_type': 'thinking', 'payload': {'text': f'Analyzing: {request.text}', 'is_streaming': True}})}\n\n"
+        await asyncio.sleep(0.1)
+
+        result = agent_loop.process(
+            request.session_id or "default",
+            request.text,
+            request.target_hosts,
+            request.dry_run,
+            request.env_tag,
+            request.user,
+        )
+
+        stream_parts = result.get("stream_parts", [])
+        for part in stream_parts:
+            yield f"data: {json.dumps(part)}\n\n"
+            await asyncio.sleep(0.05)
+
+        yield f"data: {json.dumps({'part_type': 'final_summary', 'payload': {'status': result.get('status', 'completed'), 'request_id': request_id}})}\n\n"
+        yield "data: [DONE]\n\n"
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @app.post("/execute", response_model=Response)
 async def execute(request: ExecuteRequest):
-    if not orchestrator:
+    if not orchestrator or not node_registry:
         raise HTTPException(status_code=503, detail="Service not ready")
 
-    result = orchestrator.execute_direct(
-        request.capability, request.parameters, request.target_hosts, request.dry_run
+    _sync_runtime_hosts(
+        request.target_hosts,
+        request.env_tag,
+        request.dry_run,
+        request.session_id,
     )
 
+    result = orchestrator.execute_direct(
+        request.capability,
+        request.parameters,
+        request.target_hosts,
+        request.dry_run,
+        request.env_tag,
+        request.user,
+        request.danger_acknowledged,
+    )
+    if request.session_id:
+        node_ids = node_registry.attach_session(
+            request.session_id, request.target_hosts
+        )
+        orchestrator.session_store.update_session(request.session_id, node_ids=node_ids)
+
     return Response(**result)
+
+
+@app.post("/command/execute", response_model=Response)
+async def execute_command(request: CommandRequest):
+    if not orchestrator or not node_registry:
+        raise HTTPException(status_code=503, detail="Service not ready")
+
+    _sync_runtime_hosts(
+        request.target_hosts,
+        request.env_tag,
+        request.dry_run,
+        request.session_id,
+    )
+
+    result = orchestrator.execute_command_argv(
+        request.argv,
+        request.target_hosts,
+        request.dry_run,
+        request.env_tag,
+        request.user,
+        request.danger_acknowledged,
+    )
+    if request.session_id:
+        node_ids = node_registry.attach_session(
+            request.session_id, request.target_hosts
+        )
+        orchestrator.session_store.update_session(request.session_id, node_ids=node_ids)
+
+    return Response(**result)
+
+
+@app.post("/command/preview", response_model=CommandPreviewResponse)
+async def preview_command(request: CommandRequest):
+    if not orchestrator or not node_registry:
+        raise HTTPException(status_code=503, detail="Service not ready")
+
+    _sync_runtime_hosts(
+        request.target_hosts,
+        request.env_tag,
+        request.dry_run,
+        request.session_id,
+    )
+
+    result = orchestrator.preview_command_argv(
+        request.argv,
+        request.target_hosts,
+        request.dry_run,
+        request.env_tag,
+        request.user,
+    )
+
+    return CommandPreviewResponse(**result)
 
 
 @app.get("/tools")
@@ -123,6 +613,21 @@ async def get_tool(capability: str):
         raise HTTPException(status_code=404, detail="Tool not found")
 
     return tool
+
+
+@app.get("/sessions")
+async def list_sessions():
+    if not orchestrator:
+        raise HTTPException(status_code=503, detail="Service not ready")
+    return {"sessions": orchestrator.session_store.list_sessions()}
+
+
+@app.get("/sessions/{session_id}/turns")
+async def get_session_turns(session_id: str):
+    if not agent_loop:
+        raise HTTPException(status_code=503, detail="Service not ready")
+    turns = agent_loop.get_session_turns(session_id)
+    return {"session_id": session_id, "turns": turns}
 
 
 def main():
