@@ -60,10 +60,6 @@
       "move_to_group": "Sposta nel gruppo",
       "add_tags": "Aggiungi tag"
     },
-    "tags": {
-      "add_tag": "Aggiungi tag...",
-      "remove_tag": "Rimuovi tag \"{{tag}}\""
-    },
     "toast": {
       "connection_deleted": "Connessione eliminata",
       "connections_deleted": "{{count}} connessioni eliminate",

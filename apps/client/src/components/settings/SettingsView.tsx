@@ -1,7 +1,7 @@
-// Copyright (C) 2026 AnalyseDeCircuit
+// Copyright (C) 2026 RollingTheRock
 // SPDX-License-Identifier: GPL-3.0-only
 
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSettingsStore } from '@/store/settingsStore';
 import { useTabBgActive } from '@/hooks/useTabBackground';
@@ -15,60 +15,26 @@ import {
     DialogHeader,
     DialogFooter
 } from '@/components/ui/dialog';
-import { BookOpen, Code2, HardDrive, HelpCircle, Key, Keyboard, Monitor, Shield, Sparkles, Square, Terminal as TerminalIcon, WifiOff } from 'lucide-react';
-import { DocumentManager } from '@/components/settings/DocumentManager';
-import { KeybindingEditorSection } from '@/components/settings/KeybindingEditorSection';
-import { useToast } from '@/hooks/useToast';
-import { useConfirm } from '@/hooks/useConfirm';
+import { HardDrive, Key, Monitor, Shield, Sparkles, Square, Terminal as TerminalIcon } from 'lucide-react';
 import { LocalTerminalSettings } from '@/components/settings/LocalTerminalSettings';
-import { HelpAboutSection } from '@/components/settings/HelpAboutSection';
 import { GeneralTab } from '@/components/settings/tabs/GeneralTab';
 import { TerminalTab } from '@/components/settings/tabs/TerminalTab';
 import { AppearanceTab } from '@/components/settings/tabs/AppearanceTab';
 import { ConnectionsTab } from '@/components/settings/tabs/ConnectionsTab';
 import { SshTab } from '@/components/settings/tabs/SshTab';
-import { ReconnectTab } from '@/components/settings/tabs/ReconnectTab';
+
 import { SftpTab } from '@/components/settings/tabs/SftpTab';
-import { IdeTab } from '@/components/settings/tabs/IdeTab';
 import { AiTab } from '@/components/settings/tabs/AiTab';
-import { PortableTab } from '@/components/settings/tabs/PortableTab';
-import { api } from '@/lib/api';
-import type { PortableStatusResponse } from '@/types';
 
 export const SettingsView = () => {
     const { t } = useTranslation();
-    const { success: toastSuccess, error: toastError } = useToast();
-    const { confirm: confirmDialog, ConfirmDialog } = useConfirm();
     const bgActive = useTabBgActive('settings');
     const [activeTab, setActiveTab] = useState('general');
-    const [portableStatus, setPortableStatus] = useState<PortableStatusResponse | null | undefined>(undefined);
 
-    const { settings, updateTerminal, updateAppearance, updateConnectionDefaults, updateAi, updateSftp, updateIde, updateReconnect, updateConnectionPool, setLanguage, addProvider, removeProvider, updateProvider, setActiveProvider, refreshProviderModels, setUserContextWindow } = useSettingsStore();
-    const { general, terminal, appearance, connectionDefaults, ai, sftp, ide, reconnect } = settings;
+    const { settings, updateTerminal, updateAppearance, updateConnectionDefaults, updateAi, updateSftp, updateReconnect, updateConnectionPool, setLanguage, addProvider, removeProvider, updateProvider, setActiveProvider, refreshProviderModels, setUserContextWindow } = useSettingsStore();
+    const { general, terminal, appearance, connectionDefaults, ai, sftp, reconnect } = settings;
     const [showAiConfirm, setShowAiConfirm] = useState(false);
     const [refreshingModels, setRefreshingModels] = useState<string | null>(null);
-
-    useEffect(() => {
-        if (activeTab !== 'help') {
-            return;
-        }
-
-        let cancelled = false;
-
-        api.getPortableStatus()
-            .then((status) => {
-                if (!cancelled) {
-                    setPortableStatus(status);
-                }
-            })
-            .catch((error) => {
-                console.warn('Failed to load portable status:', error);
-            });
-
-        return () => {
-            cancelled = true;
-        };
-    }, [activeTab]);
 
     return (
         <div className={`flex h-full w-full text-theme-text ${bgActive ? '' : 'bg-theme-bg'}`} data-bg-active={bgActive || undefined}>
@@ -85,13 +51,6 @@ export const SettingsView = () => {
                         onClick={() => setActiveTab('general')}
                     >
                         <Monitor className="h-4 w-4" /> {t('settings.general.title')}
-                    </Button>
-                    <Button
-                        variant={activeTab === 'portable' ? 'secondary' : 'ghost'}
-                        className="w-full justify-start gap-3 h-10 font-normal rounded-md"
-                        onClick={() => setActiveTab('portable')}
-                    >
-                        <HardDrive className="h-4 w-4" /> {t('settings_view.general.portable_runtime')}
                     </Button>
 
                     <Separator className="!my-2" />
@@ -136,31 +95,9 @@ export const SettingsView = () => {
                     >
                         <Key className="h-4 w-4" /> {t('settings_view.tabs.ssh')}
                     </Button>
-                    <Button
-                        variant={activeTab === 'reconnect' ? 'secondary' : 'ghost'}
-                        className="w-full justify-start gap-3 h-10 font-normal rounded-md"
-                        onClick={() => setActiveTab('reconnect')}
-                    >
-                        <WifiOff className="h-4 w-4" /> {t('settings_view.tabs.reconnect')}
-                    </Button>
-
                     <Separator className="!my-2" />
 
                     {/* ── 功能（文件传输 → 编辑器 → AI） ── */}
-                    <Button
-                        variant={activeTab === 'sftp' ? 'secondary' : 'ghost'}
-                        className="w-full justify-start gap-3 h-10 font-normal rounded-md"
-                        onClick={() => setActiveTab('sftp')}
-                    >
-                        <HardDrive className="h-4 w-4" /> {t('settings_view.tabs.sftp')}
-                    </Button>
-                    <Button
-                        variant={activeTab === 'ide' ? 'secondary' : 'ghost'}
-                        className="w-full justify-start gap-3 h-10 font-normal rounded-md"
-                        onClick={() => setActiveTab('ide')}
-                    >
-                        <Code2 className="h-4 w-4" /> {t('settings_view.tabs.ide', 'IDE')}
-                    </Button>
                     <Button
                         variant={activeTab === 'ai' ? 'secondary' : 'ghost'}
                         className="w-full justify-start gap-3 h-10 font-normal rounded-md"
@@ -169,29 +106,11 @@ export const SettingsView = () => {
                         <Sparkles className="h-4 w-4" /> {t('settings_view.tabs.ai')}
                     </Button>
                     <Button
-                        variant={activeTab === 'knowledge' ? 'secondary' : 'ghost'}
+                        variant={activeTab === 'sftp' ? 'secondary' : 'ghost'}
                         className="w-full justify-start gap-3 h-10 font-normal rounded-md"
-                        onClick={() => setActiveTab('knowledge')}
+                        onClick={() => setActiveTab('sftp')}
                     >
-                        <BookOpen className="h-4 w-4" /> {t('settings_view.tabs.knowledge')}
-                    </Button>
-                    <Button
-                        variant={activeTab === 'keybindings' ? 'secondary' : 'ghost'}
-                        className="w-full justify-start gap-3 h-10 font-normal rounded-md"
-                        onClick={() => setActiveTab('keybindings')}
-                    >
-                        <Keyboard className="h-4 w-4" /> {t('settings_view.tabs.keybindings')}
-                    </Button>
-
-                    <Separator className="!my-2" />
-
-                    {/* ── 帮助 ── */}
-                    <Button
-                        variant={activeTab === 'help' ? 'secondary' : 'ghost'}
-                        className="w-full justify-start gap-3 h-10 font-normal rounded-md"
-                        onClick={() => setActiveTab('help')}
-                    >
-                        <HelpCircle className="h-4 w-4" /> {t('settings_view.tabs.help')}
+                        <HardDrive className="h-4 w-4" /> {t('settings_view.tabs.sftp')}
                     </Button>
                 </div>
             </div>
@@ -200,8 +119,6 @@ export const SettingsView = () => {
             <div className="flex-1 overflow-y-auto">
                 <div className="max-w-4xl mx-auto p-10">
                     {activeTab === 'general' && <GeneralTab general={general} setLanguage={setLanguage} />}
-
-                    {activeTab === 'portable' && <PortableTab />}
 
                     {activeTab === 'terminal' && <TerminalTab terminal={terminal} updateTerminal={updateTerminal} />}
 
@@ -220,6 +137,8 @@ export const SettingsView = () => {
                             updateConnectionDefaults={updateConnectionDefaults}
                             idleTimeoutSecs={settings.connectionPool?.idleTimeoutSecs ?? 1800}
                             updateConnectionPool={updateConnectionPool}
+                            reconnect={reconnect}
+                            updateReconnect={updateReconnect}
                         />
                     )}
 
@@ -241,34 +160,12 @@ export const SettingsView = () => {
                         />
                     )}
 
-                    {activeTab === 'knowledge' && (
-                        <DocumentManager />
-                    )}
-
                     {activeTab === 'local' && (
                         <LocalTerminalSettings />
                     )}
 
-                    {activeTab === 'reconnect' && <ReconnectTab reconnect={reconnect} updateReconnect={updateReconnect} />}
-
-                    {activeTab === 'help' && (
-                        <HelpAboutSection isPortableMode={portableStatus ? portableStatus.isPortable : portableStatus ?? null} />
-                    )}
-
-                    {activeTab === 'keybindings' && (
-                        <KeybindingEditorSection
-                            onToastSuccess={toastSuccess}
-                            onToastError={toastError}
-                            onConfirm={confirmDialog}
-                        />
-                    )}
-
                     {activeTab === 'sftp' && (
                         <SftpTab sftp={sftp} updateSftp={updateSftp} />
-                    )}
-
-                    {activeTab === 'ide' && (
-                        <IdeTab ide={ide} terminal={terminal} updateIde={updateIde} />
                     )}
                 </div>
             </div>
@@ -317,7 +214,6 @@ export const SettingsView = () => {
                     </DialogFooter>
                 </DialogContent>
             </Dialog>
-            {ConfirmDialog}
         </div>
     );
 };

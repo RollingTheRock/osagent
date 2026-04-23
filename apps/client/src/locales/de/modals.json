@@ -215,13 +215,13 @@
       "cancel": "Abbrechen",
       "preview": "Vorschau",
       "previewing": "Wird geladen...",
-        "stage_parsing": "Datei wird eingelesen...",
-        "stage_decrypting": "Wird entschlüsselt...",
-        "stage_analyzing": "Import-Vorschau wird analysiert...",
-        "stage_preparing": "Import wird vorbereitet...",
-        "stage_applying": "Änderungen werden angewendet...",
-        "stage_saving": "Importierte Daten werden gespeichert...",
-        "stage_done": "Fertig!",
+      "stage_parsing": "Datei wird eingelesen...",
+      "stage_decrypting": "Wird entschlüsselt...",
+      "stage_analyzing": "Import-Vorschau wird analysiert...",
+      "stage_preparing": "Import wird vorbereitet...",
+      "stage_applying": "Änderungen werden angewendet...",
+      "stage_saving": "Importierte Daten werden gespeichert...",
+      "stage_done": "Fertig!",
       "preview_title": "Import-Vorschau",
       "preview_total": "{{count}} Verbindungen werden importiert",
       "preview_unchanged": "✓ {{count}} Verbindungen werden unverändert importiert:",
@@ -277,15 +277,6 @@
       "error_password": "Falsches Passwort, Datei kann nicht entschlüsselt werden",
       "error_tampered": "Dateiüberprüfung fehlgeschlagen, Daten könnten manipuliert worden sein",
       "error_enter_password": "Bitte Entschlüsselungspasswort eingeben"
-    },
-    "reconnect": {
-      "title": "Sitzung erneut verbinden",
-      "description": "Passwort eingeben, um erneut zu verbinden mit",
-      "password": "Passwort",
-      "password_placeholder": "SSH-Passwort eingeben",
-      "cancel": "Abbrechen",
-      "reconnect": "Erneut verbinden",
-      "connecting": "Verbindung wird hergestellt..."
     },
     "host_key": {
       "title_unknown": "Unbekannter Host-Schlüssel",
@@ -447,168 +438,6 @@
       "connecting": "Verbindung wird hergestellt...",
       "connect_failed": "Verbindung fehlgeschlagen",
       "save_failed": "Verbindung speichern fehlgeschlagen"
-    },
-    "settings": {
-      "title": "Einstellungen",
-      "description": "Anwendungskonfigurationseinstellungen.",
-      "tabs": {
-        "terminal": "Terminal (Debug)",
-        "sftp": "SFTP-Übertragung",
-        "appearance": "Erscheinungsbild",
-        "connections": "Verbindungen",
-        "ssh": "SSH-Schlüssel",
-        "ai": "OxideSens"
-      },
-      "terminal": {
-        "title": "Terminal-Einstellungen",
-        "description": "Erscheinungsbild und Verhalten des Terminals konfigurieren.",
-        "font_family": "Schriftart",
-        "custom_font": "Benutzerdefiniert...",
-        "custom_font_stack": "Benutzerdefinierte Schriftliste",
-        "custom_font_stack_hint": "Schriftnamen in Prioritätsreihenfolge eingeben, durch Kommas getrennt",
-        "font_preview": "Schriftartvorschau",
-        "font_size": "Schriftgröße",
-        "line_height": "Zeilenhöhe",
-        "scrollback": "Scrollback-Zeilen (Frontend)",
-        "renderer": "Renderer",
-        "renderer_auto": "Auto (WebGL bevorzugt)",
-        "renderer_webgl": "WebGL",
-        "renderer_canvas": "Canvas",
-        "renderer_hint": "Canvas wird unter Windows für bessere Stabilität empfohlen. Erfordert Neustart.",
-        "cursor_style": "Cursor-Stil",
-        "cursor_block": "Block",
-        "cursor_underline": "Unterstrich",
-        "cursor_bar": "Strich",
-        "cursor_blink": "Cursor-Blinken"
-      },
-      "buffer": {
-        "title": "Pufferverwaltung",
-        "description": "Backend-Scrollpuffer für Wiederverbindung und Suche konfigurieren.",
-        "max_lines": "Maximale Pufferzeilen",
-        "lines_hint": "Ältere Zeilen werden automatisch verworfen, wenn das Limit erreicht ist.",
-        "new_sessions_only": "Änderungen gelten nur für neue Sitzungen.",
-        "save_hint": "Pufferinhalt bleibt im Speicher, solange die Sitzung aktiv ist, und steht für die Suche zur Verfügung."
-      },
-      "appearance": {
-        "title": "Erscheinungsbild",
-        "description": "UI- und Layout-Einstellungen.",
-        "theme": "Design",
-        "sidebar_collapse": "Seitenleiste standardmäßig einklappen"
-      },
-      "connections": {
-        "title": "Verbindungsstandards",
-        "description": "Standardeinstellungen für neue Verbindungen.",
-        "default_username": "Standard-Benutzername",
-        "default_port": "Standard-Port",
-        "groups": {
-          "title": "Gruppen",
-          "description": "Verbindungsgruppen verwalten.",
-          "new_placeholder": "Neuer Gruppenname...",
-          "add": "Hinzufügen"
-        },
-        "ssh_config": {
-          "title": "Aus SSH-Konfiguration importieren",
-          "description": "~/.ssh/config nach Hosts durchsuchen.",
-          "no_hosts": "Keine Hosts in ~/.ssh/config gefunden",
-          "import": "Importieren"
-        }
-      },
-      "ssh_keys": {
-        "title": "SSH-Schlüssel",
-        "description": "Lokale SSH-Schlüssel in ~/.ssh/ verwalten",
-        "encrypted": "Verschlüsselt",
-        "no_keys": "Keine Schlüssel am Standardort gefunden."
-      },
-      "ai": {
-        "title": "OxideSens",
-        "description": "Inline-OxideSens mit Ihrer eigenen API konfigurieren.",
-        "enable": {
-          "title": "KI-Funktionen aktivieren",
-          "shortcut_windows": "Drücken Sie Strg+Umschalt+I im Terminal, um das KI-Panel zu öffnen",
-          "shortcut_mac": "Drücken Sie Strg+I / Cmd+I im Terminal, um das KI-Panel zu öffnen"
-        },
-        "privacy": {
-          "title": "🔒 Datenschutzhinweis",
-          "local_requests": "Alle KI-Anfragen werden von Ihrem lokalen Rechner initiiert",
-          "no_server": "Kein Zwischenserver wird verwendet",
-          "context_only": "Nur der ausgewählte Kontext wird an die API gesendet",
-          "keychain": "API-Schlüssel wird sicher im System-Schlüsselbund gespeichert"
-        },
-        "config": {
-          "title": "API-Konfiguration",
-          "description": "OpenAI-kompatible Endpunkt-Einstellungen.",
-          "base_url": "Basis-URL",
-          "base_url_placeholder": "https://api.openai.com/v1",
-          "base_url_hint": "Funktioniert mit OpenAI, Ollama, OneAPI oder jedem kompatiblen Endpunkt.",
-          "model": "Modell",
-          "model_placeholder": "gpt-4o-mini",
-          "model_hint": "Modellkennung (z.B. gpt-4o-mini, deepseek-chat, llama3.2).",
-          "api_key": "API-Schlüssel",
-          "api_key_configured": "API-Schlüssel im Schlüsselbund konfiguriert",
-          "api_key_remove_confirm": "API-Schlüssel aus Schlüsselbund entfernen?",
-          "api_key_placeholder": "sk-...",
-          "api_key_hint": "Im System-Schlüsselbund gespeichert, nie auf Festplatte.",
-          "save": "Speichern",
-          "saving": "Wird gespeichert..."
-        },
-        "context": {
-          "title": "Kontextgrenzen",
-          "description": "Steuern Sie, wie viel Kontext an die KI gesendet wird.",
-          "max_chars": "Maximale Zeichen",
-          "visible_lines": "Sichtbare Zeilen",
-          "token_hint": "Token-Schätzungen sind ungefähr (1 Token ≈ 4 Zeichen für Englisch).",
-          "chars_2000": "2.000 Zeichen (~500 Token)",
-          "chars_4000": "4.000 Zeichen (~1.000 Token)",
-          "chars_8000": "8.000 Zeichen (~2.000 Token)",
-          "chars_16000": "16.000 Zeichen (~4.000 Token)",
-          "chars_32000": "32.000 Zeichen (~8.000 Token)",
-          "lines_50": "50 Zeilen",
-          "lines_100": "100 Zeilen",
-          "lines_120": "120 Zeilen",
-          "lines_200": "200 Zeilen"
-        },
-        "confirm": {
-          "title": "KI-Funktionen aktivieren",
-          "intro": "Bevor Sie KI-Funktionen aktivieren, bestätigen Sie bitte, dass Sie verstehen:",
-          "point_local": "Alle KI-Anfragen werden <strong>von Ihrem lokalen Rechner</strong> initiiert",
-          "point_no_server": "<strong>Kein Zwischenserver</strong> wird von osagent Client verwendet",
-          "point_context": "Nur <strong>ausgewählter Kontext</strong> wird an Ihre konfigurierte API gesendet",
-          "point_responsibility": "Sie sind für die Datenrichtlinien Ihres API-Anbieters verantwortlich",
-          "cancel": "Abbrechen",
-          "confirm": "Ich verstehe, KI aktivieren"
-        }
-      },
-      "sftp": {
-        "title": "SFTP-Übertragungseinstellungen",
-        "description": "Dateiübertragungsverhalten und Leistung konfigurieren.",
-        "concurrent": {
-          "title": "Maximale gleichzeitige Übertragungen",
-          "hint": "Maximale Anzahl gleichzeitig übertragener Dateien. Höhere Werte können den Durchsatz verbessern, erhöhen aber den Speicherverbrauch.",
-          "transfer_count_one": "{{count}} Übertragung",
-          "transfer_count_other": "{{count}} Übertragungen"
-        },
-        "bandwidth": {
-          "enable": "Bandbreitenlimitierung aktivieren",
-          "limit": "Geschwindigkeitslimit (KB/s)",
-          "hint": "Auf 0 setzen für unbegrenzt. Übliche Werte: 1024 (1 MB/s), 5120 (5 MB/s), 10240 (10 MB/s)."
-        },
-        "conflict": {
-          "title": "Standard-Konfliktaktion",
-          "hint": "Was tun, wenn eine Datei mit demselben Namen bereits am Zielort existiert.",
-          "ask": "Jedes Mal fragen",
-          "overwrite": "Immer überschreiben",
-          "skip": "Immer überspringen",
-          "rename": "Beide behalten (umbenennen)"
-        }
-      },
-      "errors": {
-        "create_group_failed": "Gruppe konnte nicht erstellt werden: {{error}}",
-        "delete_group_failed": "Gruppe konnte nicht gelöscht werden: {{error}}",
-        "import_host_success": "\"{{name}}\" erfolgreich als gespeicherte Verbindung importiert!",
-        "import_host_failed": "Host konnte nicht importiert werden: {{error}}",
-        "save_api_key_failed": "API-Schlüssel konnte nicht gespeichert werden: {{error}}",
-        "remove_api_key_failed": "API-Schlüssel konnte nicht entfernt werden: {{error}}"
-      }
     }
   }
 }

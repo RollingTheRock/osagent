@@ -17,11 +17,6 @@
       "actions": "Acciones",
       "no_forwards": "No hay reenvíos de puertos activos"
     },
-    "type": {
-      "local": "Local",
-      "remote": "Remoto",
-      "dynamic": "Dinámico"
-    },
     "status": {
       "active": "Activo",
       "stopped": "Detenido",

@@ -39,9 +39,9 @@
       "no_matches_in_history": "会话历史中无匹配项"
     },
     "ai": {
-      "title": "OxideSens",
+      "title": "Agent",
       "api_key_required": "需要 API Key",
-      "api_key_hint": "在 设置 → AI 中配置您的 API Key 以使用此功能。",
+      "api_key_hint": "在 设置 → Agent 中配置您的 API Key 以使用此功能。",
       "context": "上下文:",
       "context_selection": "选中内容",
       "context_visible": "可见内容",

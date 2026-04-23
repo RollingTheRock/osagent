@@ -215,13 +215,13 @@
       "cancel": "キャンセル",
       "preview": "プレビュー",
       "previewing": "読み込み中...",
-        "stage_parsing": "ファイルを解析中...",
-        "stage_decrypting": "復号中...",
-        "stage_analyzing": "インポートプレビューを解析中...",
-        "stage_preparing": "インポートを準備中...",
-        "stage_applying": "変更を適用中...",
-        "stage_saving": "インポートしたデータを保存中...",
-        "stage_done": "完了!",
+      "stage_parsing": "ファイルを解析中...",
+      "stage_decrypting": "復号中...",
+      "stage_analyzing": "インポートプレビューを解析中...",
+      "stage_preparing": "インポートを準備中...",
+      "stage_applying": "変更を適用中...",
+      "stage_saving": "インポートしたデータを保存中...",
+      "stage_done": "完了!",
       "preview_title": "インポートプレビュー",
       "preview_total": "{{count}}件の接続がインポートされます",
       "preview_unchanged": "✓ {{count}}件の接続がそのままインポートされます:",
@@ -277,15 +277,6 @@
       "error_password": "パスワードが正しくありません。ファイルを復号化できません",
       "error_tampered": "ファイルの検証に失敗しました。データが改ざんされている可能性があります",
       "error_enter_password": "復号化パスワードを入力してください"
-    },
-    "reconnect": {
-      "title": "セッションに再接続",
-      "description": "再接続するためのパスワードを入力",
-      "password": "パスワード",
-      "password_placeholder": "SSHパスワードを入力",
-      "cancel": "キャンセル",
-      "reconnect": "再接続",
-      "connecting": "接続中..."
     },
     "host_key": {
       "title_unknown": "未知のホスト鍵",
@@ -447,168 +438,6 @@
       "connecting": "接続中...",
       "connect_failed": "接続に失敗しました",
       "save_failed": "接続の保存に失敗しました"
-    },
-    "settings": {
-      "title": "設定",
-      "description": "アプリケーション構成設定。",
-      "tabs": {
-        "terminal": "ターミナル（デバッグ）",
-        "sftp": "SFTP転送",
-        "appearance": "外観",
-        "connections": "接続",
-        "ssh": "SSHキー",
-        "ai": "OxideSens"
-      },
-      "terminal": {
-        "title": "ターミナル設定",
-        "description": "ターミナルの外観と動作を設定します。",
-        "font_family": "フォントファミリー",
-        "custom_font": "カスタム...",
-        "custom_font_stack": "カスタムフォントスタック",
-        "custom_font_stack_hint": "優先順にフォント名をカンマ区切りで入力",
-        "font_preview": "フォントプレビュー",
-        "font_size": "フォントサイズ",
-        "line_height": "行の高さ",
-        "scrollback": "スクロールバック行数（フロントエンド）",
-        "renderer": "レンダラー",
-        "renderer_auto": "自動（WebGL優先）",
-        "renderer_webgl": "WebGL",
-        "renderer_canvas": "Canvas",
-        "renderer_hint": "Windowsではより良い安定性のためにCanvasをお勧めします。適用するには再起動が必要です。",
-        "cursor_style": "カーソルスタイル",
-        "cursor_block": "ブロック",
-        "cursor_underline": "アンダーライン",
-        "cursor_bar": "バー",
-        "cursor_blink": "カーソル点滅"
-      },
-      "buffer": {
-        "title": "バッファ管理",
-        "description": "再接続と検索のためのバックエンドスクロールバッファを設定します。",
-        "max_lines": "最大バッファ行数",
-        "lines_hint": "制限に達すると古い行は自動的に破棄されます。",
-        "new_sessions_only": "変更は新しいセッションにのみ適用されます。",
-        "save_hint": "バッファ内容はセッションがアクティブな間、検索用にメモリ上に保持されます。"
-      },
-      "appearance": {
-        "title": "外観",
-        "description": "UIとレイアウトの設定。",
-        "theme": "テーマ",
-        "sidebar_collapse": "デフォルトでサイドバーを折りたたむ"
-      },
-      "connections": {
-        "title": "接続のデフォルト値",
-        "description": "新しい接続のデフォルト設定。",
-        "default_username": "デフォルトユーザー名",
-        "default_port": "デフォルトポート",
-        "groups": {
-          "title": "グループ",
-          "description": "接続グループを管理します。",
-          "new_placeholder": "新しいグループ名...",
-          "add": "追加"
-        },
-        "ssh_config": {
-          "title": "SSH設定からインポート",
-          "description": "~/.ssh/configのホストをスキャンします。",
-          "no_hosts": "~/.ssh/configにホストが見つかりません",
-          "import": "インポート"
-        }
-      },
-      "ssh_keys": {
-        "title": "SSHキー",
-        "description": "~/.ssh/で検出されたローカルSSHキーを管理",
-        "encrypted": "暗号化済み",
-        "no_keys": "デフォルトの場所にキーが見つかりません。"
-      },
-      "ai": {
-        "title": "OxideSens",
-        "description": "独自のAPIでインライン OxideSens を設定します。",
-        "enable": {
-          "title": "AI機能を有効にする",
-          "shortcut_windows": "ターミナルでCtrl+Shift+Iを押してAIパネルを開く",
-          "shortcut_mac": "ターミナルでCtrl+I / Cmd+Iを押してAIパネルを開く"
-        },
-        "privacy": {
-          "title": "🔒 プライバシー通知",
-          "local_requests": "すべてのAIリクエストはローカルマシンから開始されます",
-          "no_server": "中間サーバーは使用されません",
-          "context_only": "選択されたコンテキストのみがAPIに送信されます",
-          "keychain": "APIキーはシステムキーチェーンに安全に保存されます"
-        },
-        "config": {
-          "title": "API構成",
-          "description": "OpenAI互換エンドポイント設定。",
-          "base_url": "ベースURL",
-          "base_url_placeholder": "https://api.openai.com/v1",
-          "base_url_hint": "OpenAI、Ollama、OneAPI、またはその他の互換エンドポイントで動作します。",
-          "model": "モデル",
-          "model_placeholder": "gpt-4o-mini",
-          "model_hint": "モデル識別子（例：gpt-4o-mini、deepseek-chat、llama3.2）。",
-          "api_key": "APIキー",
-          "api_key_configured": "APIキーがキーチェーンに設定されています",
-          "api_key_remove_confirm": "キーチェーンからAPIキーを削除しますか？",
-          "api_key_placeholder": "sk-...",
-          "api_key_hint": "システムキーチェーンに保存され、ディスクには保存されません。",
-          "save": "保存",
-          "saving": "保存中..."
-        },
-        "context": {
-          "title": "コンテキスト制限",
-          "description": "AIに送信されるコンテキストの量を制御します。",
-          "max_chars": "最大文字数",
-          "visible_lines": "表示行数",
-          "token_hint": "トークンの見積もりは概算です（英語の場合、1トークン ≈ 4文字）。",
-          "chars_2000": "2,000 文字 (約 500 トークン)",
-          "chars_4000": "4,000 文字 (約 1,000 トークン)",
-          "chars_8000": "8,000 文字 (約 2,000 トークン)",
-          "chars_16000": "16,000 文字 (約 4,000 トークン)",
-          "chars_32000": "32,000 文字 (約 8,000 トークン)",
-          "lines_50": "50 行",
-          "lines_100": "100 行",
-          "lines_120": "120 行",
-          "lines_200": "200 行"
-        },
-        "confirm": {
-          "title": "AI機能を有効にする",
-          "intro": "AI機能を有効にする前に、以下を理解していることを確認してください：",
-          "point_local": "すべてのAIリクエストは<strong>ローカルマシン</strong>から開始されます",
-          "point_no_server": "osagent Clientでは<strong>中間サーバーは使用されません</strong>",
-          "point_context": "<strong>選択されたコンテキスト</strong>のみが設定されたAPIに送信されます",
-          "point_responsibility": "APIプロバイダーのデータポリシーについてはお客様の責任となります",
-          "cancel": "キャンセル",
-          "confirm": "理解しました、AIを有効にする"
-        }
-      },
-      "sftp": {
-        "title": "SFTP転送設定",
-        "description": "ファイル転送の動作とパフォーマンスを設定します。",
-        "concurrent": {
-          "title": "最大同時転送数",
-          "hint": "同時に転送されるファイルの最大数。値を大きくするとスループットが向上する可能性がありますが、メモリ使用量が増加します。",
-          "transfer_count_one": "{{count}} 転送",
-          "transfer_count_other": "{{count}} 転送"
-        },
-        "bandwidth": {
-          "enable": "帯域幅制限を有効にする",
-          "limit": "速度制限 (KB/s)",
-          "hint": "無制限の場合は0に設定。一般的な値：1024 (1 MB/s)、5120 (5 MB/s)、10240 (10 MB/s)。"
-        },
-        "conflict": {
-          "title": "デフォルトの競合アクション",
-          "hint": "同じ名前のファイルが転送先に既に存在する場合の対処法。",
-          "ask": "毎回確認",
-          "overwrite": "常に上書き",
-          "skip": "常にスキップ",
-          "rename": "両方を保持（名前変更）"
-        }
-      },
-      "errors": {
-        "create_group_failed": "グループの作成に失敗しました: {{error}}",
-        "delete_group_failed": "グループの削除に失敗しました: {{error}}",
-        "import_host_success": "\"{{name}}\"を保存済み接続として正常にインポートしました！",
-        "import_host_failed": "ホストのインポートに失敗しました: {{error}}",
-        "save_api_key_failed": "APIキーの保存に失敗しました: {{error}}",
-        "remove_api_key_failed": "APIキーの削除に失敗しました: {{error}}"
-      }
     }
   }
 }

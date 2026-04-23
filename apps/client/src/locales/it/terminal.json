@@ -39,9 +39,9 @@
       "no_matches_in_history": "Nessuna corrispondenza nella cronologia della sessione"
     },
     "ai": {
-      "title": "OxideSens",
+      "title": "Agent",
       "api_key_required": "Chiave API Richiesta",
-      "api_key_hint": "Configura la tua chiave API in Impostazioni → AI per usare questa funzione.",
+      "api_key_hint": "Configura la tua chiave API in Impostazioni → Agent per usare questa funzione.",
       "context": "Contesto:",
       "context_selection": "Selezione",
       "context_visible": "Visibile",

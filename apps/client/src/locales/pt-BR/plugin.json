@@ -40,7 +40,6 @@
     "loading_registry": "Carregando registro de plugins...",
     "registry_empty": "Nenhum plugin disponível no registro.",
     "no_search_results": "Nenhum plugin corresponde à sua busca.",
-
     "url_install_title": "Instalar a partir de URL",
     "url_install_desc": "Cole um link para um pacote ZIP de plugin ou um repositório do GitHub para instalá-lo diretamente.",
     "url_placeholder": "https://example.com/plugin.zip",

@@ -215,13 +215,13 @@
       "cancel": "Hủy",
       "preview": "Xem trước",
       "previewing": "Đang tải...",
-        "stage_parsing": "Đang phân tích tệp...",
-        "stage_decrypting": "Đang giải mã...",
-        "stage_analyzing": "Đang phân tích bản xem trước nhập...",
-        "stage_preparing": "Đang chuẩn bị nhập...",
-        "stage_applying": "Đang áp dụng thay đổi...",
-        "stage_saving": "Đang lưu dữ liệu đã nhập...",
-        "stage_done": "Hoàn tất!",
+      "stage_parsing": "Đang phân tích tệp...",
+      "stage_decrypting": "Đang giải mã...",
+      "stage_analyzing": "Đang phân tích bản xem trước nhập...",
+      "stage_preparing": "Đang chuẩn bị nhập...",
+      "stage_applying": "Đang áp dụng thay đổi...",
+      "stage_saving": "Đang lưu dữ liệu đã nhập...",
+      "stage_done": "Hoàn tất!",
       "preview_title": "Xem trước nhập",
       "preview_total": "{{count}} kết nối sẽ được nhập",
       "preview_unchanged": "✓ {{count}} kết nối sẽ được nhập nguyên vẹn:",
@@ -277,15 +277,6 @@
       "error_password": "Mật khẩu không đúng, không thể giải mã file",
       "error_tampered": "Xác minh file thất bại, dữ liệu có thể đã bị thay đổi",
       "error_enter_password": "Vui lòng nhập mật khẩu giải mã"
-    },
-    "reconnect": {
-      "title": "Kết nối lại phiên",
-      "description": "Nhập mật khẩu để kết nối lại đến",
-      "password": "Mật khẩu",
-      "password_placeholder": "Nhập mật khẩu SSH",
-      "cancel": "Hủy",
-      "reconnect": "Kết nối lại",
-      "connecting": "Đang kết nối..."
     },
     "host_key": {
       "title_unknown": "Khóa máy chủ không xác định",
@@ -447,168 +438,6 @@
       "connecting": "Đang kết nối...",
       "connect_failed": "Kết nối thất bại",
       "save_failed": "Lưu kết nối thất bại"
-    },
-    "settings": {
-      "title": "Cài đặt",
-      "description": "Cài đặt cấu hình ứng dụng.",
-      "tabs": {
-        "terminal": "Terminal (Debug)",
-        "sftp": "Truyền file SFTP",
-        "appearance": "Giao diện",
-        "connections": "Kết nối",
-        "ssh": "SSH Keys",
-        "ai": "OxideSens"
-      },
-      "terminal": {
-        "title": "Cài đặt Terminal",
-        "description": "Cấu hình giao diện và hành vi của terminal.",
-        "font_family": "Phông chữ",
-        "custom_font": "Tùy chỉnh...",
-        "custom_font_stack": "Danh sách phông tùy chỉnh",
-        "custom_font_stack_hint": "Nhập tên phông theo thứ tự ưu tiên, phân cách bằng dấu phẩy",
-        "font_preview": "Xem trước phông chữ",
-        "font_size": "Cỡ chữ",
-        "line_height": "Chiều cao dòng",
-        "scrollback": "Dòng cuộn lại (Frontend)",
-        "renderer": "Trình kết xuất",
-        "renderer_auto": "Tự động (ưu tiên WebGL)",
-        "renderer_webgl": "WebGL",
-        "renderer_canvas": "Canvas",
-        "renderer_hint": "Canvas được khuyến nghị trên Windows để ổn định hơn. Cần khởi động lại để áp dụng.",
-        "cursor_style": "Kiểu con trỏ",
-        "cursor_block": "Khối",
-        "cursor_underline": "Gạch dưới",
-        "cursor_bar": "Thanh",
-        "cursor_blink": "Nhấp nháy con trỏ"
-      },
-      "buffer": {
-        "title": "Quản lý Buffer",
-        "description": "Cấu hình bộ đệm cuộn backend cho tái kết nối và tìm kiếm.",
-        "max_lines": "Số dòng Buffer tối đa",
-        "lines_hint": "Các dòng cũ hơn sẽ tự động bị xóa khi đạt giới hạn.",
-        "new_sessions_only": "Thay đổi chỉ áp dụng cho phiên làm việc mới.",
-        "save_hint": "Nội dung bộ đệm được giữ trong bộ nhớ để tìm kiếm khi phiên còn hoạt động."
-      },
-      "appearance": {
-        "title": "Giao diện",
-        "description": "Tùy chọn UI và bố cục.",
-        "theme": "Giao diện",
-        "sidebar_collapse": "Thu gọn thanh bên theo mặc định"
-      },
-      "connections": {
-        "title": "Mặc định kết nối",
-        "description": "Cài đặt mặc định cho kết nối mới.",
-        "default_username": "Tên người dùng mặc định",
-        "default_port": "Cổng mặc định",
-        "groups": {
-          "title": "Nhóm",
-          "description": "Quản lý nhóm kết nối.",
-          "new_placeholder": "Tên nhóm mới...",
-          "add": "Thêm"
-        },
-        "ssh_config": {
-          "title": "Nhập từ SSH Config",
-          "description": "Quét ~/.ssh/config để tìm host.",
-          "no_hosts": "Không tìm thấy host trong ~/.ssh/config",
-          "import": "Nhập"
-        }
-      },
-      "ssh_keys": {
-        "title": "SSH Keys",
-        "description": "Quản lý SSH key cục bộ được phát hiện trong ~/.ssh/",
-        "encrypted": "Đã mã hóa",
-        "no_keys": "Không tìm thấy key ở vị trí mặc định."
-      },
-      "ai": {
-        "title": "OxideSens",
-        "description": "Cấu hình OxideSens inline với API của riêng bạn.",
-        "enable": {
-          "title": "Bật tính năng AI",
-          "shortcut_windows": "Nhấn Ctrl+Shift+I trong terminal để mở panel AI",
-          "shortcut_mac": "Nhấn Ctrl+I / Cmd+I trong terminal để mở panel AI"
-        },
-        "privacy": {
-          "title": "🔒 Thông báo quyền riêng tư",
-          "local_requests": "Tất cả yêu cầu AI được gửi từ máy cục bộ của bạn",
-          "no_server": "Không sử dụng máy chủ trung gian",
-          "context_only": "Chỉ ngữ cảnh được chọn mới được gửi đến API",
-          "keychain": "API key được lưu trữ an toàn trong keychain hệ thống"
-        },
-        "config": {
-          "title": "Cấu hình API",
-          "description": "Cài đặt endpoint tương thích OpenAI.",
-          "base_url": "Base URL",
-          "base_url_placeholder": "https://api.openai.com/v1",
-          "base_url_hint": "Hoạt động với OpenAI, Ollama, OneAPI, hoặc bất kỳ endpoint tương thích nào.",
-          "model": "Model",
-          "model_placeholder": "gpt-4o-mini",
-          "model_hint": "Định danh model (vd: gpt-4o-mini, deepseek-chat, llama3.2).",
-          "api_key": "API Key",
-          "api_key_configured": "API key đã được cấu hình trong keychain",
-          "api_key_remove_confirm": "Xóa API key khỏi keychain?",
-          "api_key_placeholder": "sk-...",
-          "api_key_hint": "Lưu trữ trong keychain hệ thống, không bao giờ lưu vào đĩa.",
-          "save": "Lưu",
-          "saving": "Đang lưu..."
-        },
-        "context": {
-          "title": "Giới hạn ngữ cảnh",
-          "description": "Kiểm soát lượng ngữ cảnh được gửi đến AI.",
-          "max_chars": "Số ký tự tối đa",
-          "visible_lines": "Số dòng hiện tại",
-          "token_hint": "Ước tính token là gần đúng (1 token ≈ 4 ký tự cho tiếng Anh).",
-          "chars_2000": "2.000 ký tự (~500 tokens)",
-          "chars_4000": "4.000 ký tự (~1.000 tokens)",
-          "chars_8000": "8.000 ký tự (~2.000 tokens)",
-          "chars_16000": "16.000 ký tự (~4.000 tokens)",
-          "chars_32000": "32.000 ký tự (~8.000 tokens)",
-          "lines_50": "50 dòng",
-          "lines_100": "100 dòng",
-          "lines_120": "120 dòng",
-          "lines_200": "200 dòng"
-        },
-        "confirm": {
-          "title": "Bật tính năng AI",
-          "intro": "Trước khi bật tính năng AI, vui lòng xác nhận bạn hiểu:",
-          "point_local": "Tất cả yêu cầu AI được gửi <strong>từ máy cục bộ của bạn</strong>",
-          "point_no_server": "<strong>Không sử dụng máy chủ trung gian</strong> bởi osagent Client",
-          "point_context": "Chỉ <strong>ngữ cảnh được chọn</strong> được gửi đến API đã cấu hình",
-          "point_responsibility": "Bạn chịu trách nhiệm về chính sách dữ liệu của nhà cung cấp API",
-          "cancel": "Hủy",
-          "confirm": "Tôi hiểu, Bật AI"
-        }
-      },
-      "sftp": {
-        "title": "Cài đặt truyền file SFTP",
-        "description": "Cấu hình hành vi và hiệu suất truyền file.",
-        "concurrent": {
-          "title": "Số lượng truyền đồng thời tối đa",
-          "hint": "Số lượng file được truyền đồng thời tối đa. Giá trị cao hơn có thể cải thiện thông lượng nhưng tăng sử dụng bộ nhớ.",
-          "transfer_count_one": "{{count}} truyền tải",
-          "transfer_count_other": "{{count}} truyền tải"
-        },
-        "bandwidth": {
-          "enable": "Bật giới hạn băng thông",
-          "limit": "Giới hạn tốc độ (KB/s)",
-          "hint": "Đặt 0 để không giới hạn. Giá trị phổ biến: 1024 (1 MB/s), 5120 (5 MB/s), 10240 (10 MB/s)."
-        },
-        "conflict": {
-          "title": "Hành động xung đột mặc định",
-          "hint": "Làm gì khi file có cùng tên đã tồn tại tại đích.",
-          "ask": "Hỏi mỗi lần",
-          "overwrite": "Luôn ghi đè",
-          "skip": "Luôn bỏ qua",
-          "rename": "Giữ cả hai (đổi tên)"
-        }
-      },
-      "errors": {
-        "create_group_failed": "Không thể tạo nhóm: {{error}}",
-        "delete_group_failed": "Không thể xóa nhóm: {{error}}",
-        "import_host_success": "Đã nhập thành công \"{{name}}\" làm kết nối đã lưu!",
-        "import_host_failed": "Không thể nhập host: {{error}}",
-        "save_api_key_failed": "Không thể lưu API key: {{error}}",
-        "remove_api_key_failed": "Không thể xóa API key: {{error}}"
-      }
     }
   }
 }

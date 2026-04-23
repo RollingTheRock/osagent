@@ -13,10 +13,6 @@
       "selection_copy": "Copia alla Selezione",
       "paste_protection": "Protezione Incolla"
     },
-    "sidebar_ui": {
-      "title": "Interfaccia Barra Laterale",
-      "width": "Larghezza"
-    },
     "toast": {
       "renderer_changed": "Renderer cambiato",
       "renderer_changed_desc": "Il renderer del terminale è stato cambiato in {{renderer}}. I nuovi terminali useranno questo renderer, quelli esistenti non saranno influenzati."

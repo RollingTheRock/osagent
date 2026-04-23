@@ -17,11 +17,6 @@
       "actions": "操作",
       "no_forwards": "沒有使用中的連接埠轉發"
     },
-    "type": {
-      "local": "本機",
-      "remote": "遠端",
-      "dynamic": "動態"
-    },
     "status": {
       "active": "使用中",
       "stopped": "已停止",

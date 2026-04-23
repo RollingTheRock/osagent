@@ -36,12 +36,14 @@
       "select_all": "Chọn tất cả",
       "selected_count": "Đã chọn {{count}}",
       "never_used": "Chưa dùng"
-    },    "time": {
+    },
+    "time": {
       "just_now": "Vừa xong",
       "minutes_ago": "{{count}} phút trước",
       "hours_ago": "{{count}} giờ trước",
       "days_ago": "{{count}} ngày trước"
-    },    "actions": {
+    },
+    "actions": {
       "connect": "Kết nối",
       "edit": "Sửa",
       "duplicate": "Nhân bản",
@@ -57,10 +59,6 @@
       "delete": "Xóa đã chọn",
       "move_to_group": "Chuyển vào nhóm",
       "add_tags": "Thêm thẻ"
-    },
-    "tags": {
-      "add_tag": "Thêm thẻ...",
-      "remove_tag": "Xóa thẻ \"{{tag}}\""
     },
     "toast": {
       "connection_deleted": "Đã xóa kết nối",

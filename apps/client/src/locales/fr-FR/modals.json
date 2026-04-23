@@ -215,13 +215,13 @@
       "cancel": "Annuler",
       "preview": "Aperçu",
       "previewing": "Chargement...",
-        "stage_parsing": "Analyse du fichier...",
-        "stage_decrypting": "Déchiffrement...",
-        "stage_analyzing": "Analyse de l'aperçu d'importation...",
-        "stage_preparing": "Préparation de l'importation...",
-        "stage_applying": "Application des modifications...",
-        "stage_saving": "Enregistrement des données importées...",
-        "stage_done": "Terminé !",
+      "stage_parsing": "Analyse du fichier...",
+      "stage_decrypting": "Déchiffrement...",
+      "stage_analyzing": "Analyse de l'aperçu d'importation...",
+      "stage_preparing": "Préparation de l'importation...",
+      "stage_applying": "Application des modifications...",
+      "stage_saving": "Enregistrement des données importées...",
+      "stage_done": "Terminé !",
       "preview_title": "Aperçu de l'importation",
       "preview_total": "{{count}} connexion(s) seront importée(s)",
       "preview_unchanged": "✓ {{count}} connexion(s) seront importée(s) telles quelles :",
@@ -277,15 +277,6 @@
       "error_password": "Mot de passe incorrect, impossible de déchiffrer le fichier",
       "error_tampered": "La vérification du fichier a échoué, les données peuvent avoir été altérées",
       "error_enter_password": "Veuillez entrer le mot de passe de déchiffrement"
-    },
-    "reconnect": {
-      "title": "Reconnecter la session",
-      "description": "Entrez le mot de passe pour vous reconnecter à",
-      "password": "Mot de passe",
-      "password_placeholder": "Entrez le mot de passe SSH",
-      "cancel": "Annuler",
-      "reconnect": "Reconnecter",
-      "connecting": "Connexion en cours..."
     },
     "host_key": {
       "title_unknown": "Clé d'hôte inconnue",
@@ -447,168 +438,6 @@
       "connecting": "Connexion en cours...",
       "connect_failed": "Échec de la connexion",
       "save_failed": "Échec de l'enregistrement"
-    },
-    "settings": {
-      "title": "Paramètres",
-      "description": "Paramètres de configuration de l'application.",
-      "tabs": {
-        "terminal": "Terminal (Débogage)",
-        "sftp": "Transfert SFTP",
-        "appearance": "Apparence",
-        "connections": "Connexions",
-        "ssh": "Clés SSH",
-        "ai": "OxideSens"
-      },
-      "terminal": {
-        "title": "Paramètres du terminal",
-        "description": "Configurer l'apparence et le comportement du terminal.",
-        "font_family": "Famille de police",
-        "custom_font": "Personnalisée...",
-        "custom_font_stack": "Liste de polices personnalisée",
-        "custom_font_stack_hint": "Entrez les noms de polices par ordre de priorité, séparés par des virgules",
-        "font_preview": "Aperçu de la police",
-        "font_size": "Taille de police",
-        "line_height": "Hauteur de ligne",
-        "scrollback": "Lignes de défilement (Frontend)",
-        "renderer": "Moteur de rendu",
-        "renderer_auto": "Auto (WebGL préféré)",
-        "renderer_webgl": "WebGL",
-        "renderer_canvas": "Canvas",
-        "renderer_hint": "Canvas est recommandé sous Windows pour une meilleure stabilité. Redémarrage nécessaire pour appliquer.",
-        "cursor_style": "Style de curseur",
-        "cursor_block": "Bloc",
-        "cursor_underline": "Souligné",
-        "cursor_bar": "Barre",
-        "cursor_blink": "Clignotement du curseur"
-      },
-      "buffer": {
-        "title": "Gestion du tampon",
-        "description": "Configurer le tampon de défilement backend pour la reconnexion et la recherche.",
-        "max_lines": "Lignes de tampon maximum",
-        "lines_hint": "Les anciennes lignes seront automatiquement supprimées lorsque la limite est atteinte.",
-        "new_sessions_only": "Les modifications ne s'appliquent qu'aux nouvelles sessions.",
-        "save_hint": "Le contenu du tampon reste en mémoire pour la recherche tant que la session est active."
-      },
-      "appearance": {
-        "title": "Apparence",
-        "description": "Préférences d'interface et de disposition.",
-        "theme": "Thème",
-        "sidebar_collapse": "Réduire la barre latérale par défaut"
-      },
-      "connections": {
-        "title": "Valeurs par défaut des connexions",
-        "description": "Paramètres par défaut pour les nouvelles connexions.",
-        "default_username": "Nom d'utilisateur par défaut",
-        "default_port": "Port par défaut",
-        "groups": {
-          "title": "Groupes",
-          "description": "Gérer les groupes de connexions.",
-          "new_placeholder": "Nouveau nom de groupe...",
-          "add": "Ajouter"
-        },
-        "ssh_config": {
-          "title": "Importer depuis la config SSH",
-          "description": "Scanner ~/.ssh/config pour les hôtes.",
-          "no_hosts": "Aucun hôte trouvé dans ~/.ssh/config",
-          "import": "Importer"
-        }
-      },
-      "ssh_keys": {
-        "title": "Clés SSH",
-        "description": "Gérer les clés SSH locales détectées dans ~/.ssh/",
-        "encrypted": "Chiffré",
-        "no_keys": "Aucune clé trouvée à l'emplacement par défaut."
-      },
-      "ai": {
-        "title": "OxideSens",
-        "description": "Configurer OxideSens en ligne avec votre propre API.",
-        "enable": {
-          "title": "Activer les fonctionnalités IA",
-          "shortcut_windows": "Appuyez sur Ctrl+Shift+I dans le terminal pour ouvrir le panneau IA",
-          "shortcut_mac": "Appuyez sur Ctrl+I / Cmd+I dans le terminal pour ouvrir le panneau IA"
-        },
-        "privacy": {
-          "title": "🔒 Avis de confidentialité",
-          "local_requests": "Toutes les requêtes IA sont initiées depuis votre machine locale",
-          "no_server": "Aucun serveur intermédiaire n'est utilisé",
-          "context_only": "Seul le contexte sélectionné est envoyé à l'API",
-          "keychain": "La clé API est stockée de manière sécurisée dans le trousseau système"
-        },
-        "config": {
-          "title": "Configuration de l'API",
-          "description": "Paramètres du point de terminaison compatible OpenAI.",
-          "base_url": "URL de base",
-          "base_url_placeholder": "https://api.openai.com/v1",
-          "base_url_hint": "Fonctionne avec OpenAI, Ollama, OneAPI, ou tout point de terminaison compatible.",
-          "model": "Modèle",
-          "model_placeholder": "gpt-4o-mini",
-          "model_hint": "Identifiant du modèle (ex. : gpt-4o-mini, deepseek-chat, llama3.2).",
-          "api_key": "Clé API",
-          "api_key_configured": "Clé API configurée dans le trousseau",
-          "api_key_remove_confirm": "Supprimer la clé API du trousseau ?",
-          "api_key_placeholder": "sk-...",
-          "api_key_hint": "Stockée dans le trousseau système, jamais enregistrée sur le disque.",
-          "save": "Enregistrer",
-          "saving": "Enregistrement..."
-        },
-        "context": {
-          "title": "Limites de contexte",
-          "description": "Contrôler la quantité de contexte envoyée à l'IA.",
-          "max_chars": "Caractères max",
-          "visible_lines": "Lignes visibles",
-          "token_hint": "Les estimations de tokens sont approximatives (1 token ≈ 4 caractères pour l'anglais).",
-          "chars_2000": "2 000 car. (~500 tokens)",
-          "chars_4000": "4 000 car. (~1 000 tokens)",
-          "chars_8000": "8 000 car. (~2 000 tokens)",
-          "chars_16000": "16 000 car. (~4 000 tokens)",
-          "chars_32000": "32 000 car. (~8 000 tokens)",
-          "lines_50": "50 lignes",
-          "lines_100": "100 lignes",
-          "lines_120": "120 lignes",
-          "lines_200": "200 lignes"
-        },
-        "confirm": {
-          "title": "Activer les fonctionnalités IA",
-          "intro": "Avant d'activer les fonctionnalités IA, veuillez confirmer que vous comprenez :",
-          "point_local": "Toutes les requêtes IA sont initiées <strong>depuis votre machine locale</strong>",
-          "point_no_server": "<strong>Aucun serveur intermédiaire</strong> n'est utilisé par osagent Client",
-          "point_context": "Seul le <strong>contexte sélectionné</strong> est envoyé à votre API configurée",
-          "point_responsibility": "Vous êtes responsable des politiques de données de votre fournisseur d'API",
-          "cancel": "Annuler",
-          "confirm": "Je comprends, activer l'IA"
-        }
-      },
-      "sftp": {
-        "title": "Paramètres de transfert SFTP",
-        "description": "Configurer le comportement et les performances du transfert de fichiers.",
-        "concurrent": {
-          "title": "Transferts simultanés max",
-          "hint": "Nombre maximum de fichiers transférés simultanément. Des valeurs plus élevées peuvent améliorer le débit mais augmentent l'utilisation de la mémoire.",
-          "transfer_count_one": "{{count}} transfert",
-          "transfer_count_other": "{{count}} transferts"
-        },
-        "bandwidth": {
-          "enable": "Activer la limitation de bande passante",
-          "limit": "Limite de vitesse (Ko/s)",
-          "hint": "Définir à 0 pour illimité. Valeurs courantes : 1024 (1 Mo/s), 5120 (5 Mo/s), 10240 (10 Mo/s)."
-        },
-        "conflict": {
-          "title": "Action par défaut en cas de conflit",
-          "hint": "Que faire lorsqu'un fichier avec le même nom existe déjà à la destination.",
-          "ask": "Demander à chaque fois",
-          "overwrite": "Toujours écraser",
-          "skip": "Toujours ignorer",
-          "rename": "Garder les deux (renommer)"
-        }
-      },
-      "errors": {
-        "create_group_failed": "Échec de la création du groupe : {{error}}",
-        "delete_group_failed": "Échec de la suppression du groupe : {{error}}",
-        "import_host_success": "\"{{name}}\" importé avec succès comme connexion enregistrée !",
-        "import_host_failed": "Échec de l'importation de l'hôte : {{error}}",
-        "save_api_key_failed": "Échec de l'enregistrement de la clé API : {{error}}",
-        "remove_api_key_failed": "Échec de la suppression de la clé API : {{error}}"
-      }
     }
   }
 }

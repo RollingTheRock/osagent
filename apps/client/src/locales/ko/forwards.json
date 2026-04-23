@@ -17,11 +17,6 @@
       "actions": "작업",
       "no_forwards": "활성 포트 포워딩 없음"
     },
-    "type": {
-      "local": "로컬",
-      "remote": "원격",
-      "dynamic": "동적"
-    },
     "status": {
       "active": "활성",
       "stopped": "중지됨",

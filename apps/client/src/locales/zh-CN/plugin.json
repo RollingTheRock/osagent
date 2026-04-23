@@ -40,7 +40,6 @@
     "loading_registry": "正在加载插件仓库...",
     "registry_empty": "仓库中暂无可用插件。",
     "no_search_results": "没有匹配的插件。",
-
     "url_install_title": "从 URL 安装",
     "url_install_desc": "粘贴插件 ZIP 包或 GitHub 仓库的链接以直接安装。",
     "url_placeholder": "https://example.com/plugin.zip",

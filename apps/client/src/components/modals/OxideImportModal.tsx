@@ -1,4 +1,4 @@
-// Copyright (C) 2026 AnalyseDeCircuit
+// Copyright (C) 2026 RollingTheRock
 // SPDX-License-Identifier: GPL-3.0-only
 
 import { useMemo, useState } from 'react';
@@ -245,18 +245,6 @@ export function OxideImportModal({ isOpen, onClose, mode = 'default' }: OxideImp
         return t('settings_view.terminal.cursor_style');
       case 'cursorBlink':
         return t('settings_view.terminal.cursor_blink');
-      case 'backgroundEnabled':
-        return t('settings_view.terminal.bg_enabled');
-      case 'backgroundImage':
-        return t('settings_view.terminal.bg_label');
-      case 'backgroundOpacity':
-        return t('settings_view.terminal.bg_opacity');
-      case 'backgroundBlur':
-        return t('settings_view.terminal.bg_blur');
-      case 'backgroundFit':
-        return t('settings_view.terminal.bg_fit');
-      case 'backgroundEnabledTabs':
-        return t('settings_view.terminal.bg_tabs');
       case 'scrollback':
         return t('settings_view.terminal.scrollback');
       case 'renderer':
@@ -278,7 +266,7 @@ export function OxideImportModal({ isOpen, onClose, mode = 'default' }: OxideImp
       case 'selectionRequiresShift':
         return t('settings_view.terminal.selection_requires_shift');
       case 'sidebarCollapsedDefault':
-        return t('modals.settings.appearance.sidebar_collapse');
+        return t('settings_view.appearance.sidebar_collapse');
       case 'uiDensity':
         return t('settings_view.appearance.density');
       case 'borderRadius':
@@ -311,16 +299,6 @@ export function OxideImportModal({ isOpen, onClose, mode = 'default' }: OxideImp
         return t('settings_view.sftp.speed_limit');
       case 'sftp.conflictAction':
         return t('settings_view.sftp.conflict');
-      case 'ide.autoSave':
-        return t('settings_view.ide.auto_save');
-      case 'ide.fontSize':
-        return t('settings_view.ide.font_size');
-      case 'ide.lineHeight':
-        return t('settings_view.ide.line_height');
-      case 'ide.agentMode':
-        return t('settings_view.ide.agent_mode_label');
-      case 'ide.wordWrap':
-        return t('settings_view.ide.word_wrap');
       case 'defaultShellId':
         return t('settings_view.local_terminal.default_shell');
       case 'recentShellIds':

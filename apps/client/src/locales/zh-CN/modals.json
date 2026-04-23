@@ -215,13 +215,13 @@
       "cancel": "取消",
       "preview": "预览",
       "previewing": "加载中...",
-        "stage_parsing": "正在解析文件...",
-        "stage_decrypting": "正在解密...",
-        "stage_analyzing": "正在分析导入预览...",
-        "stage_preparing": "正在准备导入...",
-        "stage_applying": "正在应用更改...",
-        "stage_saving": "正在保存导入的数据...",
-        "stage_done": "完成!",
+      "stage_parsing": "正在解析文件...",
+      "stage_decrypting": "正在解密...",
+      "stage_analyzing": "正在分析导入预览...",
+      "stage_preparing": "正在准备导入...",
+      "stage_applying": "正在应用更改...",
+      "stage_saving": "正在保存导入的数据...",
+      "stage_done": "完成!",
       "preview_title": "导入预览",
       "preview_total": "将导入 {{count}} 个连接",
       "preview_unchanged": "✓ {{count}} 个连接将原样导入:",
@@ -277,15 +277,6 @@
       "error_password": "密码错误，无法解密文件",
       "error_tampered": "文件验证失败，数据可能已被篡改",
       "error_enter_password": "请输入解密密码"
-    },
-    "reconnect": {
-      "title": "重新连接会话",
-      "description": "输入密码以重新连接到",
-      "password": "密码",
-      "password_placeholder": "输入 SSH 密码",
-      "cancel": "取消",
-      "reconnect": "重新连接",
-      "connecting": "连接中..."
     },
     "host_key": {
       "title_unknown": "未知主机密钥",
@@ -447,168 +438,6 @@
       "connecting": "连接中...",
       "connect_failed": "连接失败",
       "save_failed": "保存连接失败"
-    },
-    "settings": {
-      "title": "设置",
-      "description": "应用程序配置设置。",
-      "tabs": {
-        "terminal": "终端 (调试)",
-        "sftp": "SFTP 传输",
-        "appearance": "外观",
-        "connections": "连接",
-        "ssh": "SSH 密钥",
-        "ai": "OxideSens"
-      },
-      "terminal": {
-        "title": "终端设置",
-        "description": "配置终端的外观和行为。",
-        "font_family": "字体",
-        "custom_font": "自定义...",
-        "custom_font_stack": "自定义字体栈",
-        "custom_font_stack_hint": "输入字体名称，按优先级排列，用逗号分隔",
-        "font_preview": "字体预览",
-        "font_size": "字号",
-        "line_height": "行高",
-        "scrollback": "回滚行数 (前端)",
-        "renderer": "渲染器",
-        "renderer_auto": "自动 (优先 WebGL)",
-        "renderer_webgl": "WebGL",
-        "renderer_canvas": "Canvas",
-        "renderer_hint": "Windows 上建议使用 Canvas 以获得更好的稳定性。需要重启后生效。",
-        "cursor_style": "光标样式",
-        "cursor_block": "方块",
-        "cursor_underline": "下划线",
-        "cursor_bar": "竖线",
-        "cursor_blink": "光标闪烁"
-      },
-      "buffer": {
-        "title": "缓冲区管理",
-        "description": "配置后端滚动缓冲区以支持重连和搜索。",
-        "max_lines": "最大缓冲行数",
-        "lines_hint": "达到限制时，旧行将被自动丢弃。",
-        "new_sessions_only": "更改仅对新会话生效。",
-        "save_hint": "缓冲区内容会在会话保持活动期间保存在内存中供搜索使用。"
-      },
-      "appearance": {
-        "title": "外观",
-        "description": "界面和布局偏好。",
-        "theme": "主题",
-        "sidebar_collapse": "默认折叠侧边栏"
-      },
-      "connections": {
-        "title": "连接默认值",
-        "description": "新连接的默认设置。",
-        "default_username": "默认用户名",
-        "default_port": "默认端口",
-        "groups": {
-          "title": "分组",
-          "description": "管理连接分组。",
-          "new_placeholder": "新分组名称...",
-          "add": "添加"
-        },
-        "ssh_config": {
-          "title": "从 SSH 配置导入",
-          "description": "扫描 ~/.ssh/config 中的主机。",
-          "no_hosts": "在 ~/.ssh/config 中未找到主机",
-          "import": "导入"
-        }
-      },
-      "ssh_keys": {
-        "title": "SSH 密钥",
-        "description": "管理在 ~/.ssh/ 中检测到的本地 SSH 密钥",
-        "encrypted": "已加密",
-        "no_keys": "在默认位置未找到密钥。"
-      },
-      "ai": {
-        "title": "OxideSens",
-        "description": "使用您自己的 API 配置内联 OxideSens。",
-        "enable": {
-          "title": "启用 AI 功能",
-          "shortcut_windows": "在终端按 Ctrl+Shift+I 打开 AI 面板",
-          "shortcut_mac": "在终端按 Ctrl+I / Cmd+I 打开 AI 面板"
-        },
-        "privacy": {
-          "title": "🔒 隐私提示",
-          "local_requests": "所有 AI 请求均从您的本地计算机发起",
-          "no_server": "不使用中间服务器",
-          "context_only": "仅将选定的上下文发送到 API",
-          "keychain": "API 密钥安全存储在系统钥匙串中"
-        },
-        "config": {
-          "title": "API 配置",
-          "description": "OpenAI 兼容端点设置。",
-          "base_url": "Base URL",
-          "base_url_placeholder": "https://api.openai.com/v1",
-          "base_url_hint": "支持 OpenAI、Ollama、OneAPI 或任何兼容端点。",
-          "model": "模型",
-          "model_placeholder": "gpt-4o-mini",
-          "model_hint": "模型标识符 (如 gpt-4o-mini, deepseek-chat, llama3.2)。",
-          "api_key": "API 密钥",
-          "api_key_configured": "API 密钥已配置到钥匙串",
-          "api_key_remove_confirm": "从钥匙串中移除 API 密钥？",
-          "api_key_placeholder": "sk-...",
-          "api_key_hint": "存储在系统钥匙串中，不会保存到磁盘。",
-          "save": "保存",
-          "saving": "保存中..."
-        },
-        "context": {
-          "title": "上下文限制",
-          "description": "控制发送给 AI 的上下文数量。",
-          "max_chars": "最大字符数",
-          "visible_lines": "可见行数",
-          "token_hint": "Token 估算为近似值 (1 token ≈ 4 英文字符)。",
-          "chars_2000": "2,000 字符 (约 500 tokens)",
-          "chars_4000": "4,000 字符 (约 1,000 tokens)",
-          "chars_8000": "8,000 字符 (约 2,000 tokens)",
-          "chars_16000": "16,000 字符 (约 4,000 tokens)",
-          "chars_32000": "32,000 字符 (约 8,000 tokens)",
-          "lines_50": "50 行",
-          "lines_100": "100 行",
-          "lines_120": "120 行",
-          "lines_200": "200 行"
-        },
-        "confirm": {
-          "title": "启用 AI 功能",
-          "intro": "在启用 AI 功能之前，请确认您了解：",
-          "point_local": "所有 AI 请求均从<strong>您的本地计算机</strong>发起",
-          "point_no_server": "osagent Client <strong>不使用中间服务器</strong>",
-          "point_context": "仅将<strong>选定的上下文</strong>发送到您配置的 API",
-          "point_responsibility": "您需要对 API 提供商的数据政策负责",
-          "cancel": "取消",
-          "confirm": "我理解，启用 AI"
-        }
-      },
-      "sftp": {
-        "title": "SFTP 传输设置",
-        "description": "配置文件传输行为和性能。",
-        "concurrent": {
-          "title": "最大并发传输数",
-          "hint": "同时传输的最大文件数。较高的值可能提高吞吐量，但会增加内存使用。",
-          "transfer_count_one": "{{count}} 个传输",
-          "transfer_count_other": "{{count}} 个传输"
-        },
-        "bandwidth": {
-          "enable": "启用带宽限制",
-          "limit": "速度限制 (KB/s)",
-          "hint": "设为 0 表示无限制。常用值: 1024 (1 MB/s)、5120 (5 MB/s)、10240 (10 MB/s)。"
-        },
-        "conflict": {
-          "title": "默认冲突处理",
-          "hint": "当目标位置已存在同名文件时的处理方式。",
-          "ask": "每次询问",
-          "overwrite": "始终覆盖",
-          "skip": "始终跳过",
-          "rename": "保留两者 (重命名)"
-        }
-      },
-      "errors": {
-        "create_group_failed": "创建分组失败: {{error}}",
-        "delete_group_failed": "删除分组失败: {{error}}",
-        "import_host_success": "成功将 \"{{name}}\" 导入为保存的连接！",
-        "import_host_failed": "导入主机失败: {{error}}",
-        "save_api_key_failed": "保存 API 密钥失败: {{error}}",
-        "remove_api_key_failed": "移除 API 密钥失败: {{error}}"
-      }
     }
   }
 }

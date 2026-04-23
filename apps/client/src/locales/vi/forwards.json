@@ -17,11 +17,6 @@
       "actions": "Thao tác",
       "no_forwards": "Không có chuyển tiếp cổng hoạt động"
     },
-    "type": {
-      "local": "cục bộ",
-      "remote": "từ xa",
-      "dynamic": "động"
-    },
     "status": {
       "active": "hoạt động",
       "stopped": "đã dừng",

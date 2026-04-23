@@ -17,11 +17,6 @@
       "actions": "Azioni",
       "no_forwards": "Nessun inoltro porta attivo"
     },
-    "type": {
-      "local": "locale",
-      "remote": "remoto",
-      "dynamic": "dinamico"
-    },
     "status": {
       "active": "attivo",
       "stopped": "fermato",

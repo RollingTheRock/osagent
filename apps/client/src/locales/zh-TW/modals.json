@@ -215,13 +215,13 @@
       "cancel": "取消",
       "preview": "預覽",
       "previewing": "載入中...",
-        "stage_parsing": "正在解析檔案...",
-        "stage_decrypting": "正在解密...",
-        "stage_analyzing": "正在分析匯入預覽...",
-        "stage_preparing": "正在準備匯入...",
-        "stage_applying": "正在套用變更...",
-        "stage_saving": "正在儲存匯入的資料...",
-        "stage_done": "完成!",
+      "stage_parsing": "正在解析檔案...",
+      "stage_decrypting": "正在解密...",
+      "stage_analyzing": "正在分析匯入預覽...",
+      "stage_preparing": "正在準備匯入...",
+      "stage_applying": "正在套用變更...",
+      "stage_saving": "正在儲存匯入的資料...",
+      "stage_done": "完成!",
       "preview_title": "匯入預覽",
       "preview_total": "將匯入 {{count}} 個連線",
       "preview_unchanged": "✓ {{count}} 個連線將原樣匯入：",
@@ -277,15 +277,6 @@
       "error_password": "密碼錯誤，無法解密檔案",
       "error_tampered": "檔案驗證失敗，資料可能已被竄改",
       "error_enter_password": "請輸入解密密碼"
-    },
-    "reconnect": {
-      "title": "重新連線工作階段",
-      "description": "輸入密碼以重新連線至",
-      "password": "密碼",
-      "password_placeholder": "輸入 SSH 密碼",
-      "cancel": "取消",
-      "reconnect": "重新連線",
-      "connecting": "連線中..."
     },
     "host_key": {
       "title_unknown": "未知主機金鑰",
@@ -447,168 +438,6 @@
       "connecting": "連線中...",
       "connect_failed": "連線失敗",
       "save_failed": "儲存連線失敗"
-    },
-    "settings": {
-      "title": "設定",
-      "description": "應用程式設定。",
-      "tabs": {
-        "terminal": "終端機（除錯）",
-        "sftp": "SFTP 傳輸",
-        "appearance": "外觀",
-        "connections": "連線",
-        "ssh": "SSH 金鑰",
-        "ai": "OxideSens"
-      },
-      "terminal": {
-        "title": "終端機設定",
-        "description": "設定終端機的外觀和行為。",
-        "font_family": "字型家族",
-        "custom_font": "自訂...",
-        "custom_font_stack": "自訂字型清單",
-        "custom_font_stack_hint": "按優先順序輸入字型名稱，以逗號分隔",
-        "font_preview": "字型預覽",
-        "font_size": "字型大小",
-        "line_height": "行高",
-        "scrollback": "捲動緩衝區行數（前端）",
-        "renderer": "渲染器",
-        "renderer_auto": "自動（優先使用 WebGL）",
-        "renderer_webgl": "WebGL",
-        "renderer_canvas": "Canvas",
-        "renderer_hint": "建議在 Windows 上使用 Canvas 以獲得更好的穩定性。需要重新啟動才能套用。",
-        "cursor_style": "游標樣式",
-        "cursor_block": "方塊",
-        "cursor_underline": "底線",
-        "cursor_bar": "直線",
-        "cursor_blink": "游標閃爍"
-      },
-      "buffer": {
-        "title": "緩衝區管理",
-        "description": "設定後端捲動緩衝區以支援重連和搜尋。",
-        "max_lines": "緩衝區最大行數",
-        "lines_hint": "達到限制時，較舊的行將自動捨棄。",
-        "new_sessions_only": "變更僅對新會話生效。",
-        "save_hint": "緩衝區內容會在工作階段保持作用中時保留在記憶體中供搜尋使用。"
-      },
-      "appearance": {
-        "title": "外觀",
-        "description": "UI 和版面配置偏好設定。",
-        "theme": "主題",
-        "sidebar_collapse": "預設收合側邊欄"
-      },
-      "connections": {
-        "title": "連線預設值",
-        "description": "新連線的預設設定。",
-        "default_username": "預設使用者名稱",
-        "default_port": "預設連接埠",
-        "groups": {
-          "title": "群組",
-          "description": "管理連線群組。",
-          "new_placeholder": "新群組名稱...",
-          "add": "新增"
-        },
-        "ssh_config": {
-          "title": "從 SSH Config 匯入",
-          "description": "掃描 ~/.ssh/config 中的主機。",
-          "no_hosts": "在 ~/.ssh/config 中找不到主機",
-          "import": "匯入"
-        }
-      },
-      "ssh_keys": {
-        "title": "SSH 金鑰",
-        "description": "管理在 ~/.ssh/ 中偵測到的本機 SSH 金鑰",
-        "encrypted": "已加密",
-        "no_keys": "在預設位置找不到金鑰。"
-      },
-      "ai": {
-        "title": "OxideSens",
-        "description": "使用您自己的 API 設定內建 OxideSens。",
-        "enable": {
-          "title": "啟用 AI 功能",
-          "shortcut_windows": "在終端機中按 Ctrl+Shift+I 開啟 AI 面板",
-          "shortcut_mac": "在終端機中按 Ctrl+I / Cmd+I 開啟 AI 面板"
-        },
-        "privacy": {
-          "title": "🔒 隱私聲明",
-          "local_requests": "所有 AI 請求都從您的本機發起",
-          "no_server": "不使用中間伺服器",
-          "context_only": "只有選取的內容會傳送至 API",
-          "keychain": "API 金鑰安全地儲存在系統鑰匙圈中"
-        },
-        "config": {
-          "title": "API 設定",
-          "description": "OpenAI 相容端點設定。",
-          "base_url": "基礎 URL",
-          "base_url_placeholder": "https://api.openai.com/v1",
-          "base_url_hint": "適用於 OpenAI、Ollama、OneAPI 或任何相容端點。",
-          "model": "模型",
-          "model_placeholder": "gpt-4o-mini",
-          "model_hint": "模型識別碼（例如 gpt-4o-mini、deepseek-chat、llama3.2）。",
-          "api_key": "API 金鑰",
-          "api_key_configured": "API 金鑰已設定在鑰匙圈中",
-          "api_key_remove_confirm": "要從鑰匙圈移除 API 金鑰嗎？",
-          "api_key_placeholder": "sk-...",
-          "api_key_hint": "儲存在系統鑰匙圈中，永不寫入磁碟。",
-          "save": "儲存",
-          "saving": "儲存中..."
-        },
-        "context": {
-          "title": "內容限制",
-          "description": "控制傳送給 AI 的內容量。",
-          "max_chars": "最大字元數",
-          "visible_lines": "可見行數",
-          "token_hint": "Token 估計值為近似值（英文約 1 token ≈ 4 字元）。",
-          "chars_2000": "2,000 字元（約 500 tokens）",
-          "chars_4000": "4,000 字元（約 1,000 tokens）",
-          "chars_8000": "8,000 字元（約 2,000 tokens）",
-          "chars_16000": "16,000 字元（約 4,000 tokens）",
-          "chars_32000": "32,000 字元（約 8,000 tokens）",
-          "lines_50": "50 行",
-          "lines_100": "100 行",
-          "lines_120": "120 行",
-          "lines_200": "200 行"
-        },
-        "confirm": {
-          "title": "啟用 AI 功能",
-          "intro": "啟用 AI 功能前，請確認您了解：",
-          "point_local": "所有 AI 請求都<strong>從您的本機發起</strong>",
-          "point_no_server": "osagent Client <strong>不使用中間伺服器</strong>",
-          "point_context": "只有<strong>選取的內容</strong>會傳送至您設定的 API",
-          "point_responsibility": "您需對 API 供應商的資料政策負責",
-          "cancel": "取消",
-          "confirm": "我了解，啟用 AI"
-        }
-      },
-      "sftp": {
-        "title": "SFTP 傳輸設定",
-        "description": "設定檔案傳輸行為和效能。",
-        "concurrent": {
-          "title": "最大同時傳輸數",
-          "hint": "同時傳輸的最大檔案數。較高的值可能提升吞吐量，但會增加記憶體使用。",
-          "transfer_count_one": "{{count}} 個傳輸",
-          "transfer_count_other": "{{count}} 個傳輸"
-        },
-        "bandwidth": {
-          "enable": "啟用頻寬限制",
-          "limit": "速度限制 (KB/s)",
-          "hint": "設為 0 表示不限制。常見值：1024 (1 MB/s)、5120 (5 MB/s)、10240 (10 MB/s)。"
-        },
-        "conflict": {
-          "title": "預設衝突處理方式",
-          "hint": "當目的地已存在同名檔案時的處理方式。",
-          "ask": "每次詢問",
-          "overwrite": "一律覆寫",
-          "skip": "一律略過",
-          "rename": "保留兩者（重新命名）"
-        }
-      },
-      "errors": {
-        "create_group_failed": "無法建立群組：{{error}}",
-        "delete_group_failed": "無法刪除群組：{{error}}",
-        "import_host_success": "已成功將「{{name}}」匯入為已儲存的連線！",
-        "import_host_failed": "無法匯入主機：{{error}}",
-        "save_api_key_failed": "無法儲存 API 金鑰：{{error}}",
-        "remove_api_key_failed": "無法移除 API 金鑰：{{error}}"
-      }
     }
   }
 }

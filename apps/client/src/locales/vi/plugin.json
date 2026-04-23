@@ -40,7 +40,6 @@
     "loading_registry": "Đang tải kho plugin...",
     "registry_empty": "Không có plugin nào trong kho.",
     "no_search_results": "Không có plugin nào phù hợp với tìm kiếm.",
-
     "url_install_title": "Cài đặt từ URL",
     "url_install_desc": "Dán liên kết đến gói ZIP plugin hoặc kho lưu trữ GitHub để cài đặt trực tiếp.",
     "url_placeholder": "https://example.com/plugin.zip",
