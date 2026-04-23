@@ -21,8 +21,9 @@ import (
 )
 
 var (
-	coreSocket = flag.String("core-socket", "/tmp/osagent-core.sock", "Path to core Unix domain socket")
-	version    = flag.Bool("version", false, "Print version and exit")
+	coreSocket      = flag.String("core-socket", "/tmp/osagent-core.sock", "Path to core Unix domain socket")
+	version         = flag.Bool("version", false, "Print version and exit")
+	defaultHostFlag = flag.String("default-host", "", "Initial default host context")
 )
 
 var Version = "dev"
@@ -2729,6 +2730,9 @@ func main() {
 		{Name: "db-master", Status: "ready", Tags: []string{"prod", "db"}},
 	}
 	model.defaultHost = "localhost"
+	if *defaultHostFlag != "" {
+		model.defaultHost = *defaultHostFlag
+	}
 
 	p := tea.NewProgram(model, tea.WithAltScreen())
 	if _, err := p.Run(); err != nil {
