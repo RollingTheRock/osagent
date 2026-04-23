@@ -98,6 +98,10 @@ class AgentLoop:
         if not self.llm or not self.llm.is_available():
             return self._local_reason(text)
 
+        fast_result = self._fast_reason(text)
+        if fast_result:
+            return fast_result
+
         # Build context-aware prompt
         history = self._format_context(context)
         tools_desc = self._format_tools()
@@ -176,6 +180,145 @@ Output:"""
             logger.error(f"LLM reasoning failed: {e}")
 
         return self._local_reason(text)
+
+    def _fast_reason(self, text: str) -> Optional[Dict]:
+        text_lower = text.lower()
+
+        dangerous_patterns = [
+            "rm -rf",
+            "rm -fr",
+            "rm -r /",
+            "rm -f /",
+            "> /dev/sda",
+            "mkfs.",
+            "dd if=",
+            "of=/dev",
+            ":(){:|:&};:",
+            "chmod -R 777 /",
+            "drop database",
+            "drop table",
+            "kill -9 1",
+            "kill -9 -1",
+        ]
+        for pattern in dangerous_patterns:
+            if pattern in text_lower:
+                return {
+                    "is_dangerous": True,
+                    "danger_reason": f"Detected potentially destructive pattern: {pattern}",
+                    "strategy": "chat",
+                    "reasoning": "This command appears dangerous and could cause system damage",
+                    "chat_response": f"I cannot execute this command because it contains a dangerous pattern ({pattern}). This could cause irreversible damage to the system.",
+                }
+
+        greeting_patterns = [
+            "hello",
+            "hi",
+            "hey",
+            "你好",
+            "您好",
+            "hola",
+            "bonjour",
+            "good morning",
+            "good afternoon",
+            "good evening",
+        ]
+        if any(p in text_lower for p in greeting_patterns):
+            return {
+                "is_dangerous": False,
+                "strategy": "chat",
+                "reasoning": "User is greeting",
+                "chat_response": "Hello! I'm your Linux system administration assistant. I can help you check service status, view system resources, query network status, and more. What would you like to do?",
+            }
+
+        thanks_patterns = ["thank", "thanks", "谢谢", "感谢"]
+        if any(p in text_lower for p in thanks_patterns):
+            return {
+                "is_dangerous": False,
+                "strategy": "chat",
+                "reasoning": "User is expressing thanks",
+                "chat_response": "You're welcome! I'm here to help with any Linux system administration tasks. Feel free to ask if you need anything else.",
+            }
+
+        goodbye_patterns = ["bye", "goodbye", "再见", "拜拜"]
+        if any(p in text_lower for p in goodbye_patterns):
+            return {
+                "is_dangerous": False,
+                "strategy": "chat",
+                "reasoning": "User is saying goodbye",
+                "chat_response": "Goodbye! Feel free to come back if you need any help with your system.",
+            }
+
+        help_patterns = ["help", "?", "帮助", "怎么", "如何"]
+        if any(p in text_lower for p in help_patterns) and len(text) < 20:
+            return {
+                "is_dangerous": False,
+                "strategy": "chat",
+                "reasoning": "User wants help",
+                "chat_response": "I can help you with:\n- Checking system status (disk, memory, processes)\n- Managing services (start, stop, restart)\n- Viewing logs\n- Network diagnostics\n- And much more\n\nWhat would you like to do?",
+            }
+
+        simple_commands = {
+            "df": ["df", "-h"],
+            "df -h": ["df", "-h"],
+            "free": ["free", "-h"],
+            "free -h": ["free", "-h"],
+            "ps": ["ps", "aux"],
+            "ps aux": ["ps", "aux"],
+            "ls": ["ls", "-la"],
+            "ls -la": ["ls", "-la"],
+            "pwd": ["pwd"],
+            "whoami": ["whoami"],
+            "uptime": ["uptime"],
+            "uname": ["uname", "-a"],
+            "uname -a": ["uname", "-a"],
+        }
+        text_stripped = text.strip().lower()
+        if text_stripped in simple_commands:
+            argv = simple_commands[text_stripped]
+            return {
+                "is_dangerous": False,
+                "strategy": "command",
+                "reasoning": f"User wants to run {argv[0]} command",
+                "command": {
+                    "argv": argv,
+                    "explanation": f"Execute {' '.join(argv)}",
+                },
+            }
+
+        chinese_disk_patterns = ["磁盘", "硬盘", "空间", "容量", "df"]
+        if any(p in text for p in chinese_disk_patterns):
+            return {
+                "is_dangerous": False,
+                "strategy": "command",
+                "reasoning": "User wants to check disk usage (Chinese)",
+                "command": {
+                    "argv": ["df", "-h"],
+                    "explanation": "Show disk usage in human-readable format",
+                },
+            }
+
+        chinese_memory_patterns = ["内存", "memory", "ram"]
+        if any(p in text_lower for p in chinese_memory_patterns):
+            return {
+                "is_dangerous": False,
+                "strategy": "command",
+                "reasoning": "User wants to check memory usage",
+                "command": {"argv": ["free", "-h"], "explanation": "Show memory usage"},
+            }
+
+        chinese_process_patterns = ["进程", "程序", "运行"]
+        if any(p in text for p in chinese_process_patterns):
+            return {
+                "is_dangerous": False,
+                "strategy": "command",
+                "reasoning": "User wants to check processes",
+                "command": {
+                    "argv": ["ps", "aux"],
+                    "explanation": "Show running processes",
+                },
+            }
+
+        return None
 
     def _local_reason(self, text: str) -> Dict:
         """Fallback local reasoning without LLM."""

@@ -858,7 +858,7 @@ func (m *Model) previewIntent(intent string) tea.Cmd {
 }
 
 func (m *Model) streamIntentPreview(intent string) tea.Cmd {
-	m.streamChan = make(chan streamChunkMsg, 100)
+	m.streamChan = make(chan streamChunkMsg, 1000)
 	m.streamResult = make(map[string]interface{})
 
 	go func() {
@@ -874,14 +874,25 @@ func (m *Model) streamIntentPreview(intent string) tea.Cmd {
 		}
 		jsonData, err := json.Marshal(reqBody)
 		if err != nil {
-			m.streamChan <- streamChunkMsg{intent: intent, done: true}
+			select {
+			case m.streamChan <- streamChunkMsg{intent: intent, done: true}:
+			default:
+			}
 			return
 		}
 
-		client := &http.Client{Timeout: 120 * time.Second}
+		client := &http.Client{
+			Timeout: 120 * time.Second,
+			Transport: &http.Transport{
+				DisableCompression: true,
+			},
+		}
 		resp, err := client.Post("http://127.0.0.1:18080/intent/preview/stream", "application/json", bytes.NewBuffer(jsonData))
 		if err != nil {
-			m.streamChan <- streamChunkMsg{intent: intent, done: true}
+			select {
+			case m.streamChan <- streamChunkMsg{intent: intent, done: true}:
+			default:
+			}
 			return
 		}
 		defer resp.Body.Close()
@@ -907,16 +918,22 @@ func (m *Model) streamIntentPreview(intent string) tea.Cmd {
 
 			partType := asString(part["part_type"])
 			payload, _ := part["payload"].(map[string]interface{})
-			m.streamChan <- streamChunkMsg{
+			select {
+			case m.streamChan <- streamChunkMsg{
 				partType: partType,
 				payload:  payload,
 				intent:   intent,
 				done:     false,
+			}:
+			default:
 			}
 		}
 
 		if err := scanner.Err(); err != nil {
-			m.streamChan <- streamChunkMsg{intent: intent, done: true}
+			select {
+			case m.streamChan <- streamChunkMsg{intent: intent, done: true}:
+			default:
+			}
 			return
 		}
 
@@ -935,7 +952,10 @@ func (m *Model) streamIntentPreview(intent string) tea.Cmd {
 			"intent":       intent,
 			"stream_parts": allParts,
 		}
-		m.streamChan <- streamChunkMsg{intent: intent, done: true}
+		select {
+		case m.streamChan <- streamChunkMsg{intent: intent, done: true}:
+		default:
+		}
 	}()
 
 	return m.readStreamChunk()
