@@ -24,7 +24,6 @@ import {
   Zap,
   Server,
   Keyboard,
-  Hand,
   Columns2,
   Rows,
   Radio,
@@ -354,14 +353,6 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onOpenChan
         shortcut: getCommandShortcut('cmd:show_shortcuts'),
         action: () => onOpenShortcuts?.(),
       },
-      {
-        id: 'cmd:show_welcome',
-        label: t('command_palette.cmd_show_welcome'),
-        section: 'help',
-        icon: <Hand className="h-4 w-4" />,
-        action: () => useSettingsStore.getState().resetOnboarding(),
-      },
-
       // ═══════════════════════════════════════════════════════════════
       // Tab Management
       // ═══════════════════════════════════════════════════════════════

@@ -357,8 +357,6 @@ export interface PersistedSettingsV2 {
   reconnect?: ReconnectSettings;
   connectionPool?: ConnectionPoolSettings;
   experimental?: ExperimentalSettings;
-  /** Whether the first-run onboarding wizard has been completed or dismissed */
-  onboardingCompleted?: boolean;
   /** Command palette MRU — most recently used command IDs (max 20) */
   commandPaletteMru?: string[];
 }
@@ -460,8 +458,8 @@ const defaultSidebarUIState: SidebarUIState = {
 const defaultAiSettings: AiSettings = {
   enabled: false,
   enabledConfirmed: false,
-  baseUrl: 'https://api.openai.com/v1',
-  model: 'gpt-4o-mini',
+  baseUrl: 'https://api.moonshot.cn/v1',
+  model: 'kimi-k2.5',
   providers: [],   // Populated on first migration
   activeProviderId: null,
   activeModel: null,
@@ -613,7 +611,6 @@ function createDefaultSettings(): PersistedSettingsV2 {
     reconnect: { ...defaultReconnectSettings },
     connectionPool: { ...defaultConnectionPoolSettings },
     experimental: { virtualSessionProxy: false },
-    onboardingCompleted: false,
   };
 }
 
@@ -712,7 +709,6 @@ function mergeWithDefaults(saved: OxidePartialSettingsSnapshot | Partial<Persist
     experimental: saved.experimental
       ? { ...defaults.experimental, ...saved.experimental }
       : defaults.experimental,
-    onboardingCompleted: saved.onboardingCompleted ?? defaults.onboardingCompleted,
     commandPaletteMru: saved.commandPaletteMru ?? defaults.commandPaletteMru,
   });
 }
@@ -916,10 +912,6 @@ interface SettingsStore {
   toggleAiSidebar: () => boolean;
   // Zen mode
   toggleZenMode: () => void;
-
-  // Onboarding
-  completeOnboarding: () => void;
-  resetOnboarding: () => void;
 
   // Command palette MRU
   recordCommandMru: (commandId: string) => void;
@@ -1265,29 +1257,6 @@ export const useSettingsStore = create<SettingsStore>()(
           sidebarUI: newSidebarUI,
         };
         // Don't persist zen mode — it's a transient UI state
-        return { settings: newSettings };
-      });
-    },
-
-    // ========== Onboarding ==========
-    completeOnboarding: () => {
-      set((state) => {
-        const newSettings: PersistedSettingsV2 = {
-          ...state.settings,
-          onboardingCompleted: true,
-        };
-        persistSettings(newSettings);
-        return { settings: newSettings };
-      });
-    },
-
-    resetOnboarding: () => {
-      set((state) => {
-        const newSettings: PersistedSettingsV2 = {
-          ...state.settings,
-          onboardingCompleted: false,
-        };
-        persistSettings(newSettings);
         return { settings: newSettings };
       });
     },

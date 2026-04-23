@@ -201,6 +201,12 @@ class APIKeyRequest(BaseModel):
     api_key: str
 
 
+class LlmConfigRequest(BaseModel):
+    base_url: Optional[str] = None
+    api_key: Optional[str] = None
+    model: Optional[str] = None
+
+
 class GlobalPlanRequest(BaseModel):
     workflow: str = WORKFLOW_NGINX_CHECK_RESTART
     text: Optional[str] = None
@@ -275,6 +281,25 @@ async def set_api_key(request: APIKeyRequest):
         return {"status": "ok", "message": "API key configured"}
     else:
         raise HTTPException(status_code=400, detail="Invalid API key format")
+
+
+@app.post("/config/llm")
+async def set_llm_config(request: LlmConfigRequest):
+    global agent_loop
+    if not agent_loop:
+        raise HTTPException(status_code=503, detail="Service not ready")
+
+    if request.base_url is not None:
+        agent_loop.llm.base_url = request.base_url
+        os.environ["KIMI_BASE_URL"] = request.base_url
+    if request.api_key is not None:
+        agent_loop.llm.api_key = request.api_key
+        os.environ["KIMI_API_KEY"] = request.api_key
+    if request.model is not None:
+        agent_loop.llm.model = request.model
+        os.environ["KIMI_MODEL"] = request.model
+
+    return {"status": "ok", "message": "LLM config updated"}
 
 
 @app.on_event("startup")

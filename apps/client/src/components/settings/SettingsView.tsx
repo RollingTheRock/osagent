@@ -31,10 +31,9 @@ export const SettingsView = () => {
     const bgActive = useTabBgActive('settings');
     const [activeTab, setActiveTab] = useState('general');
 
-    const { settings, updateTerminal, updateAppearance, updateConnectionDefaults, updateAi, updateSftp, updateReconnect, updateConnectionPool, setLanguage, addProvider, removeProvider, updateProvider, setActiveProvider, refreshProviderModels, setUserContextWindow } = useSettingsStore();
+    const { settings, updateTerminal, updateAppearance, updateConnectionDefaults, updateAi, updateSftp, updateReconnect, updateConnectionPool, setLanguage } = useSettingsStore();
     const { general, terminal, appearance, connectionDefaults, ai, sftp, reconnect } = settings;
     const [showAiConfirm, setShowAiConfirm] = useState(false);
-    const [refreshingModels, setRefreshingModels] = useState<string | null>(null);
 
     return (
         <div className={`flex h-full w-full text-theme-text ${bgActive ? '' : 'bg-theme-bg'}`} data-bg-active={bgActive || undefined}>
@@ -148,14 +147,6 @@ export const SettingsView = () => {
                         <AiTab
                             ai={ai}
                             updateAi={updateAi}
-                            addProvider={addProvider}
-                            removeProvider={removeProvider}
-                            updateProvider={updateProvider}
-                            setActiveProvider={setActiveProvider}
-                            refreshProviderModels={refreshProviderModels}
-                            setUserContextWindow={setUserContextWindow}
-                            refreshingModels={refreshingModels}
-                            setRefreshingModels={setRefreshingModels}
                             onRequestEnableAiConfirm={() => setShowAiConfirm(true)}
                         />
                     )}
