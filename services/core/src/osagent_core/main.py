@@ -23,6 +23,11 @@ from osagent_core.node_registry import NodeRegistry
 from osagent_core.connection_registry import ConnectionRegistry
 from osagent_core.provider_registry import ProviderRegistry
 from osagent_core.resource_session_store import ResourceSessionStore
+from osagent_core.global_orchestrator import (
+    GlobalOrchestrator,
+    GlobalTaskError,
+    WORKFLOW_NGINX_CHECK_RESTART,
+)
 
 logging.basicConfig(
     level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s"
@@ -37,6 +42,7 @@ node_registry: Optional[NodeRegistry] = None
 connection_registry: Optional[ConnectionRegistry] = None
 provider_registry: Optional[ProviderRegistry] = None
 resource_session_store: Optional[ResourceSessionStore] = None
+global_orchestrator: Optional[GlobalOrchestrator] = None
 
 
 class IntentRequest(BaseModel):
@@ -187,6 +193,36 @@ class APIKeyRequest(BaseModel):
     api_key: str
 
 
+class GlobalPlanRequest(BaseModel):
+    workflow: str = WORKFLOW_NGINX_CHECK_RESTART
+    text: Optional[str] = None
+    service_name: str = "nginx"
+    target_hosts: List[str] = ["localhost"]
+    dry_run: bool = False
+    env_tag: str = "dev"
+    user: str = "osagent"
+
+
+class GlobalApprovalRequest(BaseModel):
+    approved_by: str = "osagent"
+    target_hosts: Optional[List[str]] = None
+    note: Optional[str] = None
+    dry_run: Optional[bool] = None
+
+
+class GlobalTaskResponse(BaseModel):
+    task: Dict[str, Any]
+
+
+class GlobalTaskListResponse(BaseModel):
+    tasks: List[Dict[str, Any]]
+
+
+class GlobalTaskEventsResponse(BaseModel):
+    task_id: str
+    events: List[Dict[str, Any]]
+
+
 @app.post("/config/apikey")
 async def set_api_key(request: APIKeyRequest):
     global agent_loop
@@ -210,7 +246,8 @@ async def startup():
         node_registry, \
         connection_registry, \
         provider_registry, \
-        resource_session_store
+        resource_session_store, \
+        global_orchestrator
 
     home_dir = Path.home()
     tools_dir = home_dir / "dev" / "ttyd" / "tools"
@@ -229,6 +266,9 @@ async def startup():
     connection_registry = ConnectionRegistry()
     provider_registry = ProviderRegistry(capability_bindings)
     resource_session_store = ResourceSessionStore()
+    global_orchestrator = GlobalOrchestrator(
+        registry, policy_client, exec_client, orchestrator
+    )
     logger.info("osagent-core started")
 
 
@@ -368,6 +408,125 @@ async def apply_resource_session_action(request: ResourceSessionActionRequest):
     if "error" in result:
         raise HTTPException(status_code=400, detail=result["error"])
     return ResourceSessionActionResponse(result=result)
+
+
+def _raise_global_task_error(error: GlobalTaskError) -> None:
+    if error.code == "not_found":
+        raise HTTPException(status_code=404, detail=error.message)
+    if error.code in {"invalid_state", "unsupported_workflow"}:
+        raise HTTPException(status_code=409, detail=error.message)
+    raise HTTPException(status_code=400, detail=error.message)
+
+
+@app.post("/global-agent/plan", response_model=GlobalTaskResponse)
+async def global_agent_plan(request: GlobalPlanRequest):
+    if not global_orchestrator:
+        raise HTTPException(status_code=503, detail="Service not ready")
+
+    _sync_runtime_hosts(
+        request.target_hosts,
+        request.env_tag,
+        request.dry_run,
+        None,
+    )
+
+    try:
+        task = global_orchestrator.create_task(
+            workflow=request.workflow,
+            service_name=request.service_name,
+            target_hosts=request.target_hosts,
+            dry_run=request.dry_run,
+            env_tag=request.env_tag,
+            user=request.user,
+            text=request.text,
+        )
+        return GlobalTaskResponse(task=task)
+    except GlobalTaskError as error:
+        _raise_global_task_error(error)
+
+
+@app.get("/global-agent/tasks", response_model=GlobalTaskListResponse)
+async def global_agent_list_tasks():
+    if not global_orchestrator:
+        raise HTTPException(status_code=503, detail="Service not ready")
+    return GlobalTaskListResponse(tasks=global_orchestrator.list_tasks())
+
+
+@app.get("/global-agent/tasks/{task_id}", response_model=GlobalTaskResponse)
+async def global_agent_get_task(task_id: str):
+    if not global_orchestrator:
+        raise HTTPException(status_code=503, detail="Service not ready")
+
+    task = global_orchestrator.get_task(task_id)
+    if not task:
+        raise HTTPException(status_code=404, detail="Task not found")
+    return GlobalTaskResponse(task=task)
+
+
+@app.get("/global-agent/tasks/{task_id}/events", response_model=GlobalTaskEventsResponse)
+async def global_agent_get_task_events(task_id: str):
+    if not global_orchestrator:
+        raise HTTPException(status_code=503, detail="Service not ready")
+
+    events = global_orchestrator.get_task_events(task_id)
+    if events is None:
+        raise HTTPException(status_code=404, detail="Task not found")
+    return GlobalTaskEventsResponse(task_id=task_id, events=events)
+
+
+@app.post("/global-agent/tasks/{task_id}/run", response_model=GlobalTaskResponse)
+async def global_agent_run_task(task_id: str):
+    if not global_orchestrator:
+        raise HTTPException(status_code=503, detail="Service not ready")
+
+    task = global_orchestrator.get_task(task_id)
+    if not task:
+        raise HTTPException(status_code=404, detail="Task not found")
+
+    task_input = task.get("input", {})
+    _sync_runtime_hosts(
+        task_input.get("target_hosts", ["localhost"]),
+        str(task_input.get("env_tag", "dev")),
+        bool(task_input.get("dry_run", False)),
+        None,
+    )
+
+    try:
+        updated = global_orchestrator.run_task(task_id)
+        return GlobalTaskResponse(task=updated)
+    except GlobalTaskError as error:
+        _raise_global_task_error(error)
+
+
+@app.post("/global-agent/tasks/{task_id}/approve", response_model=GlobalTaskResponse)
+async def global_agent_approve_task(task_id: str, request: GlobalApprovalRequest):
+    if not global_orchestrator:
+        raise HTTPException(status_code=503, detail="Service not ready")
+
+    task = global_orchestrator.get_task(task_id)
+    if not task:
+        raise HTTPException(status_code=404, detail="Task not found")
+
+    task_input = task.get("input", {})
+    sync_hosts = request.target_hosts or task_input.get("target_hosts", ["localhost"])
+    _sync_runtime_hosts(
+        sync_hosts,
+        str(task_input.get("env_tag", "dev")),
+        bool(task_input.get("dry_run", False)),
+        None,
+    )
+
+    try:
+        updated = global_orchestrator.approve_task(
+            task_id=task_id,
+            approved_by=request.approved_by,
+            target_hosts=request.target_hosts,
+            note=request.note,
+            dry_run=request.dry_run,
+        )
+        return GlobalTaskResponse(task=updated)
+    except GlobalTaskError as error:
+        _raise_global_task_error(error)
 
 
 @app.post("/intent", response_model=Response)
