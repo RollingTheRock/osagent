@@ -459,7 +459,7 @@ const defaultAiSettings: AiSettings = {
   enabled: false,
   enabledConfirmed: false,
   baseUrl: 'https://api.moonshot.cn/v1',
-  model: 'kimi-k2.5',
+  model: 'moonshot-v1-auto',
   providers: [],   // Populated on first migration
   activeProviderId: null,
   activeModel: null,

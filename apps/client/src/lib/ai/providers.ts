@@ -141,7 +141,7 @@ export const DEFAULT_PROVIDERS: DefaultProviderConfig[] = [
     type: 'openai_compatible',
     name: 'Kimi',
     baseUrl: 'https://api.moonshot.cn/v1',
-    defaultModel: 'moonshot-v1-8k',
+    defaultModel: 'moonshot-v1-auto',
     models: [],
   },
   {
