@@ -23,7 +23,6 @@ import { preloadTerminalFonts } from './lib/fontLoader';
 import { useUpdateStore } from './store/updateStore';
 import { CommandPalette } from './components/command-palette/CommandPalette';
 import { CastPlayer } from './components/terminal/CastPlayer';
-import { OnboardingModal } from './components/modals/OnboardingModal';
 import { KeyboardShortcutsModal } from './components/modals/KeyboardShortcutsModal';
 import { GlobalKbiDialog } from './components/modals/GlobalKbiDialog';
 import { TooltipProvider } from './components/ui/tooltip';
@@ -386,7 +385,6 @@ function AppContent({ updatesEnabled }: AppContentProps) {
         <Toaster />
         {updatesEnabled && <UpdateNotification />}
         <AutoRouteModal />
-        <OnboardingModal />
         <GlobalKbiDialog />
         <CommandPalette open={commandPaletteOpen} onOpenChange={setCommandPaletteOpen} onOpenShortcuts={() => setShortcutsModalOpen(true)} />
         <KeyboardShortcutsModal open={shortcutsModalOpen} onOpenChange={setShortcutsModalOpen} />

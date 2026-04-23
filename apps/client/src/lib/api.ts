@@ -1975,6 +1975,25 @@ export const api = {
     return invoke('sync_ai_providers', { providers, activeProviderId });
   },
 
+  // ============ LLM Config (Direct to Python backend) ============
+
+  setLlmConfig: async (config: { baseUrl?: string; apiKey?: string; model?: string }): Promise<void> => {
+    if (USE_MOCK) return;
+    const resp = await fetch('http://127.0.0.1:18080/config/llm', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        base_url: config.baseUrl,
+        api_key: config.apiKey,
+        model: config.model,
+      }),
+    });
+    if (!resp.ok) {
+      const text = await resp.text().catch(() => `HTTP ${resp.status}`);
+      throw new Error(text);
+    }
+  },
+
   // ============ Local Terminal (PTY) ============
 
   /**
