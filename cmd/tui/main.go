@@ -70,6 +70,12 @@ const (
 	OverlayDanger   OverlayKind = "danger"
 )
 
+const (
+	mainPaneRatio      = 0.78
+	collapsedRailWidth = 12
+	minRailWidth       = 22
+)
+
 var (
 	appBg        = lipgloss.Color("#09090B")
 	panelBg      = lipgloss.Color("#18181B")
@@ -282,6 +288,8 @@ type Model struct {
 	copilotStatus     CopilotStatus
 	policyClient      *protocol.UDSClient
 	execClient        *protocol.UDSClient
+	railCollapsed     bool
+	activeStageFilter string
 	railDirty         bool
 	railWidthCache    int
 	mainStyle         lipgloss.Style
@@ -320,6 +328,8 @@ func NewModel() *Model {
 		copilotStatus:     CopilotReady,
 		policyClient:      protocol.NewUDSClient("/tmp/osagent-policy.sock"),
 		execClient:        protocol.NewUDSClient("/tmp/osagent-exec.sock"),
+		railCollapsed:     false,
+		activeStageFilter: "",
 		railDirty:         true,
 		hostBarStyle:      hostBarStyle,
 		actionFooterStyle: footerStyle,
@@ -378,6 +388,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				_, cmd := m.outputPanel.Update(msg)
 				m.invalidateForRender()
 				return m, cmd
+			case "ctrl+r":
+				m.railCollapsed = !m.railCollapsed
+				m.railDirty = true
+				m.invalidateForRender()
+				return m, nil
 			case "alt+up":
 				m.railViewport.LineUp(1)
 				m.invalidateForRender()
@@ -386,6 +401,23 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.railViewport.LineDown(1)
 				m.invalidateForRender()
 				return m, nil
+			case "1", "2", "3", "a", "A", "0":
+				if strings.TrimSpace(m.input.Value()) == "" {
+					switch strings.ToUpper(msg.String()) {
+					case "1":
+						m.setStageFilter("P")
+					case "2":
+						m.setStageFilter("E")
+					case "3":
+						m.setStageFilter("R")
+					case "A":
+						m.setStageFilter("A")
+					default:
+						m.setStageFilter("")
+					}
+					m.invalidateForRender()
+					return m, nil
+				}
 			}
 			var inputCmd tea.Cmd
 			m.input, inputCmd = m.input.Update(msg)
@@ -397,15 +429,15 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
-		mainWidth := int(float64(m.width) * 0.7)
-		sideWidth := m.width - mainWidth - 1
-		m.mainStyle = lipgloss.NewStyle().Width(mainWidth).Height(m.height - 4)
-		m.sideStyle = lipgloss.NewStyle().Width(sideWidth).Height(m.height - 4)
+		mainWidth, sideWidth := m.layoutWidths()
+		bodyHeight := m.bodyHeight()
+		m.mainStyle = lipgloss.NewStyle().Width(mainWidth).Height(bodyHeight)
+		m.sideStyle = lipgloss.NewStyle().Width(sideWidth).Height(bodyHeight)
 		m.hostBarStyle = hostBarStyle.Width(m.width)
 		m.actionFooterStyle = footerStyle.Width(m.width)
 		m.outputPanel.SetSize(mainWidth-2, m.mainOutputHeight()-2)
-		m.railViewport.Width = sideWidth - 4
-		m.railViewport.Height = m.height - 6
+		m.railViewport.Width = max(6, sideWidth-4)
+		m.railViewport.Height = max(4, bodyHeight-2)
 		m.input.Width = m.inputBoxInnerWidth(mainWidth)
 		m.railDirty = true
 		m.invalidateForRender()
@@ -423,66 +455,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.Batch(cmds...)
 		}
 
-		if msg.partType == "thinking" {
-			isStreaming, _ := msg.payload["is_streaming"].(bool)
-			thinkingText := asString(msg.payload["text"])
-			m.outputPanel.AddBlock(panel.OutputBlock{
-				Kind:            "thinking",
-				Policy:          "agent",
-				ThinkingContent: thinkingText,
-				IsStreaming:     isStreaming,
-				IsExpanded:      true,
-			})
-		} else if msg.partType == "tool_call" {
-			toolName := asString(msg.payload["name"])
-			toolStatus := asString(msg.payload["status"])
-			arguments, _ := msg.payload["arguments"].(map[string]interface{})
-			m.outputPanel.AddBlock(panel.OutputBlock{
-				Kind:       "tool",
-				Policy:     "tool",
-				ToolName:   toolName,
-				ToolStatus: toolStatus,
-				ToolParams: arguments,
-			})
-		} else if msg.partType == "tool_result" {
-			toolName := asString(msg.payload["tool_name"])
-			success, _ := msg.payload["success"].(bool)
-			output := asString(msg.payload["output"])
-			errStr := asString(msg.payload["error"])
-			durationMs := 0
-			if d, ok := msg.payload["duration_ms"].(float64); ok {
-				durationMs = int(d)
-			}
-			m.outputPanel.AddBlock(panel.OutputBlock{
-				Kind:     "tool",
-				Policy:   "tool",
-				ToolName: toolName,
-				ToolResult: &panel.ToolResult{
-					Success:    success,
-					Output:     output,
-					Error:      errStr,
-					DurationMs: durationMs,
-				},
-			})
-		} else if msg.partType == "text_delta" {
-			text := asString(msg.payload["text"])
-			if text != "" {
-				m.outputPanel.AppendToLastBlock([]string{wrapLine(strings.TrimSpace(text))}, "")
-			}
-		} else if msg.partType == "guardrail" {
-			code := asString(msg.payload["code"])
-			message := asString(msg.payload["message"])
-			rawText := asString(msg.payload["raw_text"])
-			if message != "" {
-				m.outputPanel.AddBlock(panel.OutputBlock{
-					Kind:          "guardrail",
-					Policy:        "guardrail",
-					Lines:         []string{message},
-					GuardrailCode: code,
-					RawText:       rawText,
-				})
-			}
-		}
+		m.applyStreamPart(msg.partType, msg.payload)
 		m.invalidateForRender()
 		return m, tea.Batch(append(cmds, m.readStreamChunk())...)
 
@@ -898,6 +871,10 @@ func (m *Model) streamIntentPreview(intent string) tea.Cmd {
 		defer resp.Body.Close()
 
 		var allParts []map[string]interface{}
+		var streamedText strings.Builder
+		questionHeader := ""
+		questionMessage := ""
+		questionOptions := []string{}
 		scanner := bufio.NewScanner(resp.Body)
 		for scanner.Scan() {
 			line := scanner.Text()
@@ -918,6 +895,14 @@ func (m *Model) streamIntentPreview(intent string) tea.Cmd {
 
 			partType := asString(part["part_type"])
 			payload, _ := part["payload"].(map[string]interface{})
+			if partType == "text_delta" {
+				streamedText.WriteString(asString(payload["text"]))
+			}
+			if partType == "question" {
+				questionHeader = asString(payload["header"])
+				questionMessage = asString(payload["question"])
+				questionOptions = asStringSlice(payload["options"])
+			}
 			select {
 			case m.streamChan <- streamChunkMsg{
 				partType: partType,
@@ -947,10 +932,23 @@ func (m *Model) streamIntentPreview(intent string) tea.Cmd {
 			}
 		}
 
+		streamedMessage := strings.TrimSpace(streamedText.String())
 		m.streamResult = map[string]interface{}{
 			"status":       status,
 			"intent":       intent,
 			"stream_parts": allParts,
+		}
+		if streamedMessage != "" {
+			m.streamResult["message"] = streamedMessage
+		}
+		if status == "question" {
+			m.streamResult["header"] = valueOr(questionHeader, "Need clarification")
+			if questionMessage != "" {
+				m.streamResult["message"] = questionMessage
+			}
+			if len(questionOptions) > 0 {
+				m.streamResult["options"] = questionOptions
+			}
 		}
 		select {
 		case m.streamChan <- streamChunkMsg{intent: intent, done: true}:
@@ -1029,15 +1027,12 @@ func (m *Model) displayIntentPreviewResult(intent string, result map[string]inte
 	m.applyMessagesFromResult(result)
 	status, _ := result["status"].(string)
 
-	// First, append stream parts (thinking blocks, etc.)
-	appendStreamParts(m, result)
-
 	if status == "chat" {
 		msg := valueOr(asString(result["message"]), "")
 		m.copilotStatus = CopilotReady
 		m.todo = todoItemsFromResult(result, nil)
 		m.running = runningStateFromResult(result, nil)
-		if msg != "" {
+		if msg != "" && !resultHasStreamPart(result, "text_delta") {
 			lines := []string{msg}
 			m.addOutput(typedOutputBlock("decision", "assistant", lines, "copilot response", false))
 		}
@@ -1213,6 +1208,8 @@ func (m *Model) showHelp() {
 		"> intent             Ask copilot and review draft first",
 		"@host cmd            Run command on specific host",
 		"cmd                  Run command on default host",
+		"ctrl+r               Collapse/expand right role board",
+		"1/2/3/A/0            Filter output by Planner/Executor/Reviewer/Approval/all",
 	}, "Ctrl+C quit · Enter send", false))
 }
 
@@ -1699,18 +1696,20 @@ func (m *Model) View() string {
 		return "Loading..."
 	}
 
-	mainWidth := int(float64(m.width) * 0.7)
-	sideWidth := m.width - mainWidth - 1
+	mainWidth, sideWidth := m.layoutWidths()
+	bodyHeight := m.bodyHeight()
+	mainStyle := lipgloss.NewStyle().Width(mainWidth).Height(bodyHeight)
+	sideStyle := lipgloss.NewStyle().Width(sideWidth).Height(bodyHeight)
 	body := lipgloss.JoinHorizontal(lipgloss.Top,
-		m.mainStyle.Render(m.renderMain(mainWidth)),
-		m.sideStyle.Render(m.renderRail(sideWidth)),
+		mainStyle.Render(m.renderMain(mainWidth)),
+		sideStyle.Render(m.renderRail(sideWidth)),
 	)
-
-	return lipgloss.JoinVertical(lipgloss.Left,
-		m.renderHostBar(),
-		body,
-		m.renderFooter(),
-	)
+	parts := []string{m.renderHostBar(), body}
+	if m.overlay != nil {
+		parts = append(parts, m.renderApprovalDock())
+	}
+	parts = append(parts, m.renderFooter())
+	return lipgloss.JoinVertical(lipgloss.Left, parts...)
 }
 
 func (m *Model) renderHostBar() string {
@@ -1731,8 +1730,7 @@ func (m *Model) renderHostBar() string {
 
 func (m *Model) renderMain(width int) string {
 	var b strings.Builder
-	overlayHeight := m.inlineOverlayHeight()
-	outputHeight := m.mainOutputHeight() - overlayHeight
+	outputHeight := m.mainOutputHeight()
 	if outputHeight < 8 {
 		outputHeight = 8
 	}
@@ -1752,10 +1750,6 @@ func (m *Model) renderMain(width int) string {
 		Height(outputHeight).
 		Render(outputContent))
 	b.WriteString("\n")
-	if m.overlay != nil {
-		b.WriteString(m.renderInlineOverlay(width))
-		b.WriteString("\n")
-	}
 	prompt := lipgloss.NewStyle().Foreground(activeBorder).Bold(true).Render(fmt.Sprintf("[%s] $", m.getCurrentHost()))
 	b.WriteString(lipgloss.NewStyle().
 		Background(cardBg).
@@ -1769,17 +1763,27 @@ func (m *Model) renderMain(width int) string {
 }
 
 func (m *Model) renderRail(width int) string {
+	if m.railCollapsed {
+		return m.renderCollapsedRail(width)
+	}
+
+	targetWidth := max(6, width-4)
+	targetHeight := max(4, m.bodyHeight()-2)
 	if m.railWidthCache != width {
 		m.railWidthCache = width
 		m.railDirty = true
 	}
+	if m.railViewport.Width != targetWidth || m.railViewport.Height != targetHeight {
+		m.railViewport.Width = targetWidth
+		m.railViewport.Height = targetHeight
+		m.railDirty = true
+	}
 	if m.railDirty {
 		sections := []string{
-			renderSection("Now", m.renderNowLines()),
-			renderSection("Need Attention", m.renderAttentionLines()),
-			renderSection("Next Action", m.renderNextActionLines()),
-			renderSection("Recent Findings", m.renderOutcomeDigestLines()),
-			renderSection("Details", m.renderDetailDigestLines()),
+			renderSection("Planner", m.renderPlannerLines()),
+			renderSection("Executor", m.renderExecutorLines()),
+			renderSection("Host Matrix", m.renderHostMatrixLines()),
+			renderSection("Reviewer", m.renderReviewerLines()),
 		}
 		m.railViewport.SetContent(strings.Join(sections, "\n\n"))
 		m.railDirty = false
@@ -1790,13 +1794,51 @@ func (m *Model) renderRail(width int) string {
 		BorderForeground(strongBorder).
 		Padding(0, 1).
 		Width(width - 2).
-		Height(m.height - 4).
+		Height(m.bodyHeight()).
 		Render(m.railViewport.View())
 }
 
 func (m *Model) renderFooter() string {
-	content := " Ctrl+H via :help · > copilot draft · :auto manual|assisted|guided_auto · @host fan-out · overlay: y/d/e/n "
+	content := " :help · > draft · @host fan-out · 1/2/3/A filter · 0 clear · Ctrl+R rail · approval y/d/e/n "
 	return m.actionFooterStyle.Render(content)
+}
+
+func (m *Model) renderCollapsedRail(width int) string {
+	lines := []string{
+		lipgloss.NewStyle().Bold(true).Foreground(activeBorder).Render("RB"),
+		fmt.Sprintf("P %s", roleStatusDot(m.hasPlannerActivity())),
+		fmt.Sprintf("E %s", roleStatusDot(m.hasExecutorActivity())),
+		fmt.Sprintf("R %s", roleStatusDot(m.hasReviewerActivity())),
+	}
+	if m.activeStageFilter != "" {
+		lines = append(lines, "F "+m.activeStageFilter)
+	}
+
+	return lipgloss.NewStyle().
+		Background(cardBg).
+		Border(lipgloss.NormalBorder()).
+		BorderForeground(strongBorder).
+		Padding(0, 1).
+		Width(width - 2).
+		Height(m.bodyHeight()).
+		Render(strings.Join(lines, "\n"))
+}
+
+func (m *Model) renderApprovalDock() string {
+	if m.overlay == nil {
+		return ""
+	}
+	border := activeBorder
+	switch m.overlay.Kind {
+	case OverlayApproval:
+		border = warnColor
+	case OverlayDanger:
+		border = errorColor
+	}
+	return overlayBaseStyle.
+		BorderForeground(border).
+		Width(max(40, m.width-2)).
+		Render(m.renderOverlayContent())
 }
 
 func (m *Model) renderOverlay() string {
@@ -2010,6 +2052,214 @@ func (m *Model) renderNextActionLines() []string {
 	return []string{dimmed("No suggested next step")}
 }
 
+func (m *Model) renderPlannerLines() []string {
+	lines := []string{wrapLine(fmt.Sprintf("status: %s", m.copilotStatus))}
+	if m.draft != nil {
+		lines = append(lines,
+			wrapLine(fmt.Sprintf("intent: %s", m.draft.OriginalIntent)),
+			wrapLine(fmt.Sprintf("capability: %s", valueOr(m.draft.Capability, "pending"))),
+		)
+		if len(m.draft.WorkflowSteps) > 0 {
+			lines = append(lines, wrapLine("next: "+m.draft.WorkflowSteps[0]))
+		}
+		return lines
+	}
+
+	for _, item := range m.todo {
+		label := strings.ToLower(item.Label)
+		if strings.Contains(label, "parse") || strings.Contains(label, "build") || strings.Contains(label, "plan") || strings.Contains(label, "confirm") {
+			lines = append(lines, wrapLine(fmt.Sprintf("%s %s", todoGlyph(item.State), item.Label)))
+		}
+	}
+	if len(lines) == 1 {
+		lines = append(lines, dimmed("No active planning step"))
+	}
+	return lines
+}
+
+func (m *Model) renderExecutorLines() []string {
+	lines := make([]string, 0, 4)
+	if m.running != nil {
+		lines = append(lines,
+			wrapLine(fmt.Sprintf("doing: %s", valueOr(m.running.Capability, m.running.LLMStatus))),
+			wrapLine(fmt.Sprintf("hosts: %s", strings.Join(m.running.Hosts, ", "))),
+		)
+	}
+	if last := m.latestStageSummary("E"); last != "" {
+		lines = append(lines, wrapLine("last: "+last))
+	}
+	if len(lines) == 0 {
+		return []string{dimmed("No active execution")}
+	}
+	return lines
+}
+
+func (m *Model) renderReviewerLines() []string {
+	lines := []string{wrapLine("policy: " + valueOr(m.policyVersion, "unknown"))}
+	if m.activeStageFilter != "" {
+		lines = append(lines, wrapLine("view filter: "+m.activeStageFilter))
+	}
+	if m.overlay != nil {
+		lines = append(lines, wrapLine("gate: "+m.overlay.Title))
+		if m.overlay.Subtitle != "" {
+			lines = append(lines, wrapLine(m.overlay.Subtitle))
+		}
+		if len(m.overlay.Options) > 0 {
+			lines = append(lines, wrapLine("action: "+strings.Join(m.overlay.Options, " / ")))
+		}
+		return lines
+	}
+	if last := m.latestStageSummary("R", "A"); last != "" {
+		lines = append(lines, wrapLine("last: "+last))
+	} else {
+		lines = append(lines, dimmed("No pending approvals"))
+	}
+	lines = append(lines, wrapLine("dry-run: "+onOff(m.dryRun)))
+	return lines
+}
+
+func (m *Model) renderHostMatrixLines() []string {
+	if len(m.connections) == 0 {
+		return []string{dimmed("No hosts")}
+	}
+
+	plannerHosts := m.plannerHostSet()
+	executorHosts := m.executorHostSet()
+	reviewerHosts := m.reviewerHostSet()
+
+	lines := []string{
+		lipgloss.NewStyle().Foreground(mutedColor).Render("host       P E R"),
+	}
+
+	limit := min(8, len(m.connections))
+	for i := 0; i < limit; i++ {
+		conn := m.connections[i]
+		lines = append(lines, fmt.Sprintf(
+			"%s %-9s %s %s %s",
+			renderConnectionGlyph(conn.Status),
+			shortHostLabel(conn.Name, 9),
+			stageMatrixDot(plannerHosts[conn.Name], activeBorder),
+			stageMatrixDot(executorHosts[conn.Name], infoColor),
+			stageMatrixDot(reviewerHosts[conn.Name], warnColor),
+		))
+	}
+	if len(m.connections) > limit {
+		lines = append(lines, dimmed(fmt.Sprintf("+%d more", len(m.connections)-limit)))
+	}
+
+	return lines
+}
+
+func (m *Model) plannerHostSet() map[string]bool {
+	out := make(map[string]bool)
+	if !m.hasPlannerActivity() {
+		return out
+	}
+	for _, host := range m.plannerTargets() {
+		out[host] = true
+	}
+	return out
+}
+
+func (m *Model) executorHostSet() map[string]bool {
+	out := make(map[string]bool)
+	for _, host := range m.executorTargets() {
+		out[host] = true
+	}
+	return out
+}
+
+func (m *Model) reviewerHostSet() map[string]bool {
+	out := make(map[string]bool)
+	if m.overlay == nil {
+		return out
+	}
+	if m.pendingAction != nil && m.pendingAction.Host != "" {
+		out[m.pendingAction.Host] = true
+		return out
+	}
+	for _, host := range m.executorTargets() {
+		out[host] = true
+	}
+	if len(out) == 0 {
+		for _, host := range m.plannerTargets() {
+			out[host] = true
+		}
+	}
+	if len(out) == 0 {
+		out[m.defaultHost] = true
+	}
+	return out
+}
+
+func (m *Model) plannerTargets() []string {
+	if m.draft != nil && len(m.draft.Targets) > 0 {
+		return m.draft.Targets
+	}
+	if m.running != nil && len(m.running.Hosts) > 0 {
+		return m.running.Hosts
+	}
+	return []string{m.defaultHost}
+}
+
+func (m *Model) executorTargets() []string {
+	if m.running != nil && len(m.running.Hosts) > 0 {
+		return m.running.Hosts
+	}
+	return nil
+}
+
+func (m *Model) latestStageSummary(stages ...string) string {
+	want := make(map[string]struct{}, len(stages))
+	for _, stage := range stages {
+		want[stage] = struct{}{}
+	}
+	blocks := m.outputPanel.GetBlocks()
+	for i := len(blocks) - 1; i >= 0; i-- {
+		block := blocks[i]
+		if _, ok := want[stageFromOutputBlock(block)]; !ok {
+			continue
+		}
+		if block.Summary != "" {
+			return block.Summary
+		}
+		if len(block.Lines) > 0 {
+			return block.Lines[0]
+		}
+		if block.ToolName != "" {
+			return block.ToolName
+		}
+	}
+	return ""
+}
+
+func (m *Model) hasPlannerActivity() bool {
+	if m.draft != nil {
+		return true
+	}
+	for _, item := range m.todo {
+		label := strings.ToLower(item.Label)
+		if strings.Contains(label, "parse") || strings.Contains(label, "build") || strings.Contains(label, "plan") || strings.Contains(label, "confirm") {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *Model) hasExecutorActivity() bool {
+	if m.running != nil {
+		return true
+	}
+	return m.latestStageSummary("E") != ""
+}
+
+func (m *Model) hasReviewerActivity() bool {
+	if m.overlay != nil {
+		return true
+	}
+	return m.latestStageSummary("R", "A") != ""
+}
+
 func (m *Model) renderOutcomeDigestLines() []string {
 	blocks := m.outputPanel.GetBlocks()
 	if len(blocks) == 0 {
@@ -2139,9 +2389,60 @@ func (m *Model) readyConnectionCount() int {
 }
 
 func (m *Model) mainOutputHeight() int {
-	height := m.height - 10
+	height := m.bodyHeight() - 4
 	if height < 8 {
 		return 8
+	}
+	return height
+}
+
+func (m *Model) bodyHeight() int {
+	height := m.height - 4 - m.approvalDockHeight()
+	if height < 10 {
+		return 10
+	}
+	return height
+}
+
+func (m *Model) layoutWidths() (int, int) {
+	if m.width <= 1 {
+		return m.width, 0
+	}
+
+	if m.railCollapsed {
+		sideWidth := collapsedRailWidth
+		if sideWidth > m.width-12 {
+			sideWidth = max(8, m.width/6)
+		}
+		mainWidth := m.width - sideWidth - 1
+		return max(10, mainWidth), max(8, sideWidth)
+	}
+
+	sideWidth := int(float64(m.width) * (1 - mainPaneRatio))
+	if sideWidth < minRailWidth {
+		sideWidth = minRailWidth
+	}
+	if sideWidth > 42 {
+		sideWidth = 42
+	}
+	mainWidth := m.width - sideWidth - 1
+	if mainWidth < 40 {
+		mainWidth = max(24, m.width-minRailWidth-1)
+		sideWidth = m.width - mainWidth - 1
+	}
+	return max(10, mainWidth), max(8, sideWidth)
+}
+
+func (m *Model) approvalDockHeight() int {
+	if m.overlay == nil {
+		return 0
+	}
+	height := m.inlineOverlayHeight() + 2
+	if height < 6 {
+		height = 6
+	}
+	if height > 14 {
+		height = 14
 	}
 	return height
 }
@@ -2176,6 +2477,12 @@ func (m *Model) addTimeline(message string) {
 
 func (m *Model) addOutput(block OutputBlock) {
 	m.outputPanel.AddBlock(panel.OutputBlock{Kind: block.Kind, Policy: block.Policy, Lines: block.Lines, Summary: block.Summary, IsError: block.IsError})
+}
+
+func (m *Model) setStageFilter(stage string) {
+	m.activeStageFilter = strings.ToUpper(strings.TrimSpace(stage))
+	m.outputPanel.SetStageFilter(m.activeStageFilter)
+	m.railDirty = true
 }
 
 func (m *Model) invalidateForRender() {
@@ -2428,11 +2735,23 @@ func transcriptBlocks(messages []interface{}) []OutputBlock {
 			case "running":
 				if desc := asString(data["description"]); desc != "" {
 					lines = append(lines, "running: "+desc)
+				} else {
+					status := asString(data["llm_status"])
+					capability := asString(data["capability"])
+					if status != "" || capability != "" {
+						lines = append(lines, fmt.Sprintf("running: %s %s", status, capability))
+					}
 				}
 			case "tool_call":
 				toolName := asString(data["name"])
+				if toolName == "" {
+					toolName = asString(data["capability"])
+				}
 				toolStatus := asString(data["status"])
 				arguments, _ := data["arguments"].(map[string]interface{})
+				if len(arguments) == 0 {
+					arguments, _ = data["parameters"].(map[string]interface{})
+				}
 				blocks = append(blocks, OutputBlock{
 					Kind:       "tool",
 					Policy:     "tool",
@@ -2443,12 +2762,34 @@ func transcriptBlocks(messages []interface{}) []OutputBlock {
 				continue
 			case "tool_result":
 				toolName := asString(data["tool_name"])
+				if toolName == "" {
+					toolName = asString(data["capability"])
+				}
 				success, _ := data["success"].(bool)
 				output := asString(data["output"])
 				errStr := asString(data["error"])
 				durationMs := 0
 				if d, ok := data["duration_ms"].(float64); ok {
 					durationMs = int(d)
+				}
+				if resultData, ok := data["result"].(map[string]interface{}); ok {
+					if toolName == "" {
+						toolName = asString(resultData["capability"])
+					}
+					if out := asString(resultData["stdout"]); out != "" && output == "" {
+						output = out
+					}
+					if errOut := asString(resultData["stderr"]); errOut != "" && errStr == "" {
+						errStr = errOut
+					}
+					if ec := asInt(resultData["exit_code"]); ec != 0 {
+						success = false
+					} else if output != "" || errStr != "" {
+						success = true
+					}
+					if durationMs == 0 {
+						durationMs = asInt(resultData["duration_ms"])
+					}
 				}
 				blocks = append(blocks, OutputBlock{
 					Kind:     "tool",
@@ -2465,6 +2806,9 @@ func transcriptBlocks(messages []interface{}) []OutputBlock {
 			case "approval":
 				lines = append(lines, "approval: "+asString(data["title"]))
 				lines = append(lines, asStringSlice(data["content"])...)
+				if danger := asStringSlice(data["danger_tags"]); len(danger) > 0 {
+					lines = append(lines, "danger_tags: "+strings.Join(danger, ", "))
+				}
 			case "finish":
 				summary = asString(data["reason"])
 			case "question":
@@ -2541,88 +2885,203 @@ func appendStreamParts(m *Model, result map[string]interface{}) {
 		}
 		partType := asString(part["part_type"])
 		payload, _ := part["payload"].(map[string]interface{})
-		switch partType {
-		case "thinking":
-			thinkingText := asString(payload["text"])
-			if thinkingText != "" {
-				m.outputPanel.AddBlock(panel.OutputBlock{
-					Kind:            "thinking",
-					Policy:          "agent",
-					ThinkingContent: thinkingText,
-					IsStreaming:     false,
-					IsExpanded:      true,
-				})
+		m.applyStreamPart(partType, payload)
+	}
+}
+
+func resultHasStreamPart(result map[string]interface{}, wantType string) bool {
+	if wantType == "" {
+		return false
+	}
+	switch parts := result["stream_parts"].(type) {
+	case []interface{}:
+		for _, item := range parts {
+			part, ok := item.(map[string]interface{})
+			if !ok {
+				continue
 			}
-		case "text_delta":
-			text := asString(payload["text"])
-			if text != "" {
-				m.outputPanel.AppendToLastBlock([]string{wrapLine(strings.TrimSpace(text))}, "")
+			if asString(part["part_type"]) == wantType {
+				return true
 			}
-		case "tool_call":
-			toolName := asString(payload["name"])
-			toolStatus := asString(payload["status"])
-			arguments, _ := payload["arguments"].(map[string]interface{})
-			if toolName != "" {
-				m.outputPanel.AddBlock(panel.OutputBlock{
-					Kind:       "tool",
-					Policy:     "tool",
-					ToolName:   toolName,
-					ToolStatus: toolStatus,
-					ToolParams: arguments,
-				})
-			}
-		case "tool_result":
-			toolName := asString(payload["tool_name"])
-			success, _ := payload["success"].(bool)
-			output := asString(payload["output"])
-			errStr := asString(payload["error"])
-			durationMs := 0
-			if d, ok := payload["duration_ms"].(float64); ok {
-				durationMs = int(d)
-			}
-			if toolName != "" {
-				m.outputPanel.AddBlock(panel.OutputBlock{
-					Kind:     "tool",
-					Policy:   "tool",
-					ToolName: toolName,
-					ToolResult: &panel.ToolResult{
-						Success:    success,
-						Output:     output,
-						Error:      errStr,
-						DurationMs: durationMs,
-					},
-				})
-			}
-		case "guardrail":
-			code := asString(payload["code"])
-			message := asString(payload["message"])
-			rawText := asString(payload["raw_text"])
-			if message != "" {
-				m.outputPanel.AddBlock(panel.OutputBlock{
-					Kind:          "guardrail",
-					Policy:        "guardrail",
-					Lines:         []string{message},
-					GuardrailCode: code,
-					RawText:       rawText,
-				})
-			}
-		case "policy_precheck":
-			decision := asString(payload["decision"])
-			if decision != "" {
-				m.outputPanel.AppendToLastBlock([]string{fmt.Sprintf("precheck: %s", decision)}, "")
-			}
-		case "final_summary":
-			status := asString(payload["status"])
-			if status != "" {
-				duration := asInt(payload["duration_ms"])
-				if duration > 0 {
-					m.outputPanel.AppendToLastBlock([]string{fmt.Sprintf("done: %s in %dms", status, duration)}, "")
-				} else {
-					m.outputPanel.AppendToLastBlock([]string{fmt.Sprintf("done: %s", status)}, "")
-				}
+		}
+	case []map[string]interface{}:
+		for _, part := range parts {
+			if asString(part["part_type"]) == wantType {
+				return true
 			}
 		}
 	}
+	return false
+}
+
+func (m *Model) applyStreamPart(partType string, payload map[string]interface{}) {
+	switch partType {
+	case "thinking":
+		thinkingText := asString(payload["text"])
+		if thinkingText != "" {
+			isStreaming, _ := payload["is_streaming"].(bool)
+			m.outputPanel.AddBlock(panel.OutputBlock{
+				Kind:            "thinking",
+				Policy:          "agent",
+				ThinkingContent: thinkingText,
+				IsStreaming:     isStreaming,
+				IsExpanded:      true,
+			})
+		}
+	case "reasoning_delta":
+		reasoningText := asString(payload["text"])
+		if reasoningText != "" {
+			m.outputPanel.AddBlock(panel.OutputBlock{
+				Kind:            "thinking",
+				Policy:          "reasoning",
+				ThinkingContent: reasoningText,
+				IsStreaming:     true,
+				IsExpanded:      true,
+			})
+		}
+	case "text_delta":
+		m.appendAssistantDelta(asString(payload["text"]))
+	case "plan_draft":
+		lines := make([]string, 0, 6)
+		if capability := asString(payload["capability"]); capability != "" {
+			lines = append(lines, "capability: "+capability)
+		}
+		for _, step := range asStringSlice(payload["steps"]) {
+			lines = append(lines, "plan: "+step)
+		}
+		rendered := asStringSlice(payload["rendered_command"])
+		if len(rendered) == 0 {
+			rendered = asStringSlice(payload["argv"])
+		}
+		if len(rendered) > 0 {
+			lines = append(lines, "command: "+strings.Join(rendered, " "))
+		}
+		if len(lines) > 0 {
+			m.outputPanel.AddBlock(typedOutputBlock("decision", "plan_draft", lines, "planner draft ready", false))
+		}
+	case "tool_call":
+		toolName := asString(payload["name"])
+		if toolName == "" {
+			toolName = asString(payload["capability"])
+		}
+		toolStatus := asString(payload["status"])
+		arguments, _ := payload["arguments"].(map[string]interface{})
+		if len(arguments) == 0 {
+			arguments, _ = payload["parameters"].(map[string]interface{})
+		}
+		if toolName != "" {
+			m.outputPanel.AddBlock(panel.OutputBlock{
+				Kind:       "tool",
+				Policy:     "tool",
+				ToolName:   toolName,
+				ToolStatus: toolStatus,
+				ToolParams: arguments,
+			})
+		}
+	case "tool_progress":
+		toolName := asString(payload["capability"])
+		if toolName != "" {
+			m.outputPanel.AddBlock(panel.OutputBlock{
+				Kind:       "tool",
+				Policy:     "tool_progress",
+				ToolName:   toolName,
+				ToolStatus: "running",
+				ToolParams: payload,
+			})
+		}
+	case "tool_result":
+		toolName := asString(payload["tool_name"])
+		if toolName == "" {
+			toolName = asString(payload["capability"])
+		}
+		success, _ := payload["success"].(bool)
+		output := asString(payload["output"])
+		errStr := asString(payload["error"])
+		durationMs := 0
+		if d, ok := payload["duration_ms"].(float64); ok {
+			durationMs = int(d)
+		}
+		if toolName != "" {
+			m.outputPanel.AddBlock(panel.OutputBlock{
+				Kind:     "tool",
+				Policy:   "tool",
+				ToolName: toolName,
+				ToolResult: &panel.ToolResult{
+					Success:    success,
+					Output:     output,
+					Error:      errStr,
+					DurationMs: durationMs,
+				},
+			})
+		}
+	case "question":
+		question := asString(payload["question"])
+		if question != "" {
+			lines := []string{"question: " + question}
+			options := asStringSlice(payload["options"])
+			if len(options) > 0 {
+				lines = append(lines, "options: "+strings.Join(options, ", "))
+			}
+			m.outputPanel.AddBlock(typedOutputBlock("decision", "question", lines, valueOr(asString(payload["header"]), "need clarification"), false))
+		}
+	case "approval_request":
+		lines := []string{"decision: " + valueOr(asString(payload["decision"]), "needs_approval")}
+		if tags := asStringSlice(payload["danger_tags"]); len(tags) > 0 {
+			lines = append(lines, "danger_tags: "+strings.Join(tags, ", "))
+		}
+		m.outputPanel.AddBlock(typedOutputBlock("attention", "approval_request", lines, "approval required", true))
+	case "guardrail":
+		code := asString(payload["code"])
+		message := asString(payload["message"])
+		rawText := asString(payload["raw_text"])
+		if message != "" {
+			m.outputPanel.AddBlock(panel.OutputBlock{
+				Kind:          "guardrail",
+				Policy:        "guardrail",
+				Lines:         []string{message},
+				GuardrailCode: code,
+				RawText:       rawText,
+			})
+		}
+	case "policy_precheck":
+		decision := asString(payload["decision"])
+		if decision != "" {
+			m.outputPanel.AddBlock(typedOutputBlock("attention", "policy_precheck", []string{fmt.Sprintf("precheck: %s", decision)}, "", decision != "allow"))
+		}
+	case "error":
+		errLine := valueOr(asString(payload["message"]), asString(payload["text"]))
+		if errLine != "" {
+			m.outputPanel.AddBlock(typedOutputBlock("attention", "stream:error", []string{errLine}, "stream error", true))
+		}
+	case "final_summary":
+		status := asString(payload["status"])
+		if status != "" {
+			duration := asInt(payload["duration_ms"])
+			lines := []string{}
+			if duration > 0 {
+				lines = append(lines, fmt.Sprintf("done: %s in %dms", status, duration))
+			} else {
+				lines = append(lines, fmt.Sprintf("done: %s", status))
+			}
+			m.outputPanel.AddBlock(typedOutputBlock("outcome", "final_summary", lines, status, status != "success" && status != "completed" && status != "chat" && status != "preview"))
+		}
+	}
+}
+
+func (m *Model) appendAssistantDelta(text string) {
+	line := wrapLine(strings.TrimSpace(text))
+	if line == "" {
+		return
+	}
+	blocks := m.outputPanel.GetBlocks()
+	if len(blocks) > 0 {
+		last := blocks[len(blocks)-1]
+		if last.Kind == "decision" && last.Policy == "assistant:stream" {
+			m.outputPanel.AppendToLastBlock([]string{line}, "")
+			return
+		}
+	}
+	m.outputPanel.AddBlock(typedOutputBlock("decision", "assistant:stream", []string{line}, "", false))
 }
 
 func compactLines(lines []string) []string {
@@ -2691,6 +3150,55 @@ func min(a, b int) int {
 		return a
 	}
 	return b
+}
+
+func max(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
+}
+
+func roleStatusDot(active bool) string {
+	if active {
+		return lipgloss.NewStyle().Foreground(successColor).Render("●")
+	}
+	return lipgloss.NewStyle().Foreground(mutedColor).Render("○")
+}
+
+func stageMatrixDot(active bool, color lipgloss.Color) string {
+	if active {
+		return lipgloss.NewStyle().Foreground(color).Render("●")
+	}
+	return lipgloss.NewStyle().Foreground(mutedColor).Render("·")
+}
+
+func shortHostLabel(name string, maxLen int) string {
+	if maxLen <= 1 {
+		return name
+	}
+	runes := []rune(name)
+	if len(runes) <= maxLen {
+		return name
+	}
+	return string(runes[:maxLen-1]) + "…"
+}
+
+func stageFromOutputBlock(block panel.OutputBlock) string {
+	lower := strings.ToLower(block.Kind + " " + block.Policy + " " + block.Summary + " " + strings.Join(block.Lines, " "))
+	if strings.Contains(lower, "approval") || strings.Contains(lower, "needs_approval") {
+		return "A"
+	}
+	switch {
+	case block.Kind == "thinking" || block.Kind == "decision" || strings.Contains(lower, "plan") || strings.Contains(lower, "preview") || strings.Contains(lower, "question") || strings.Contains(lower, "draft"):
+		return "P"
+	case block.Kind == "tool" || strings.Contains(lower, "tool") || strings.Contains(lower, "exec@") || strings.Contains(lower, "command") || strings.Contains(lower, "execution"):
+		return "E"
+	case block.Kind == "guardrail" || block.Kind == "attention" || strings.Contains(lower, "policy") || strings.Contains(lower, "guardrail") || strings.Contains(lower, "denied") || strings.Contains(lower, "error"):
+		return "R"
+	default:
+		return "E"
+	}
 }
 
 func inferOutputKind(policy string, isError bool) string {
