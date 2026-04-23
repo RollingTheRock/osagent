@@ -2001,6 +2001,21 @@ export const api = {
   },
 
   /**
+   * Detect local host environment in RemoteEnvInfo format
+   */
+  localGetEnvironment: async (): Promise<RemoteEnvInfo | null> => {
+    if (USE_MOCK || !hasTauriRuntime()) return null;
+    try {
+      return await invoke('local_get_environment');
+    } catch (error) {
+      if (isMissingTauriCommandError(error, 'local_get_environment')) {
+        return null;
+      }
+      throw error;
+    }
+  },
+
+  /**
    * Create a new local terminal session
    */
   localCreateTerminal: async (request: import('../types').CreateLocalTerminalRequest): Promise<import('../types').CreateLocalTerminalResponse> => {

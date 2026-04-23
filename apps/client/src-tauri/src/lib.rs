@@ -519,6 +519,7 @@ pub fn run() {
         // Local terminal commands (feature-gated)
         commands::local_list_shells,
         commands::local_get_default_shell,
+        commands::local_get_environment,
         commands::local_create_terminal,
         commands::local_close_terminal,
         commands::local_resize_terminal,
