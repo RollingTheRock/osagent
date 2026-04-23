@@ -1,6 +1,9 @@
 import os
 import json
 import logging
+import random
+import threading
+import time
 from typing import Optional, Dict, Any
 import urllib.request
 import urllib.error
@@ -9,15 +12,41 @@ logger = logging.getLogger(__name__)
 
 
 class LLMClient:
+    _JSON_SYSTEM_PROMPT = (
+        "You are a Linux system admin assistant. "
+        "You MUST respond with one valid JSON object only. "
+        "No markdown, no code fences, no extra prose."
+    )
+    _CHAT_SYSTEM_PROMPT = (
+        "You are a Linux operations copilot. "
+        "Give concise, factual, operator-friendly responses."
+    )
+
     def __init__(self, api_key: Optional[str] = None, base_url: Optional[str] = None):
         self._api_key = api_key or os.getenv("KIMI_API_KEY", "")
         self.base_url = base_url or os.getenv(
             "KIMI_BASE_URL", "https://api.moonshot.cn/v1"
         )
         self.model = os.getenv("KIMI_MODEL", "kimi-k2.5")
+        self.max_concurrent = max(1, int(os.getenv("KIMI_MAX_CONCURRENT", "4")))
+        self.acquire_timeout_seconds = max(
+            1.0, float(os.getenv("KIMI_ACQUIRE_TIMEOUT_SECONDS", "20"))
+        )
+        self.max_json_retry = max(0, int(os.getenv("KIMI_JSON_RETRY_MAX", "1")))
+        self.max_http_retry = max(0, int(os.getenv("KIMI_HTTP_RETRY_MAX", "1")))
+        self._semaphore = threading.Semaphore(self.max_concurrent)
+        self._trace_lock = threading.Lock()
+        self._trace_seq = 0
 
         if not self._api_key:
             logger.warning("KIMI_API_KEY not set, LLM features will be disabled")
+        logger.info(
+            "LLM client configured model=%s max_concurrent=%s json_retry=%s http_retry=%s",
+            self.model,
+            self.max_concurrent,
+            self.max_json_retry,
+            self.max_http_retry,
+        )
 
     @property
     def api_key(self) -> str:
@@ -82,24 +111,27 @@ If no tool matches and you cannot answer conversationally, respond with:
 }}"""
 
         try:
-            result = self._chat_completion(prompt)
-            if result:
-                parsed = json.loads(result)
-                mode = parsed.get("mode", "tool")
-                if mode == "chat":
-                    response = str(parsed.get("response", "")).strip()
-                    if response:
-                        return {"mode": "chat", "response": response}
-                    return None
-                capability = parsed.get("capability")
-                available = {tool["capability"] for tool in available_tools}
-                if capability not in available:
-                    return None
-                confidence = float(parsed.get("confidence", 0.0) or 0.0)
-                if confidence < 0.45:
-                    return None
-                parsed["mode"] = "tool"
-                return parsed
+            trace_id = self._new_trace_id("intent")
+            parsed = self._chat_json_completion(prompt, timeout=60, trace_id=trace_id)
+            if not parsed:
+                return None
+
+            mode = parsed.get("mode", "tool")
+            if mode == "chat":
+                response = str(parsed.get("response", "")).strip()
+                if response:
+                    return {"mode": "chat", "response": response}
+                return None
+
+            capability = parsed.get("capability")
+            available = {tool["capability"] for tool in available_tools}
+            if capability not in available:
+                return None
+            confidence = float(parsed.get("confidence", 0.0) or 0.0)
+            if confidence < 0.45:
+                return None
+            parsed["mode"] = "tool"
+            return parsed
         except Exception as e:
             logger.error(f"LLM intent parsing failed: {e}")
 
@@ -186,10 +218,10 @@ Rules:
 """
 
         try:
-            result = self._chat_completion(prompt)
-            if not result:
+            trace_id = self._new_trace_id("plan")
+            parsed = self._chat_json_completion(prompt, timeout=60, trace_id=trace_id)
+            if not parsed:
                 return None
-            parsed = json.loads(result)
             mode = parsed.get("mode")
             available = {tool["capability"] for tool in available_tools}
 
@@ -292,7 +324,13 @@ If you are uncertain, say what you would check next.
 User query: {text}
 """
 
-        return self._chat_completion(prompt)
+        return self._chat_completion(
+            prompt,
+            system_prompt=self._CHAT_SYSTEM_PROMPT,
+            temperature=0.7,
+            max_tokens=500,
+            trace_id=self._new_trace_id("chat"),
+        )
 
     def synthesize_tool_results(
         self, user_text: str, capability: str, results: list
@@ -310,9 +348,72 @@ Write a concise operator-facing summary that explains what was observed and what
 Do not invent results. If the output is inconclusive, say what should be checked next.
 """
 
-        return self._chat_completion(prompt)
+        return self._chat_completion(
+            prompt,
+            system_prompt=self._CHAT_SYSTEM_PROMPT,
+            temperature=0.7,
+            max_tokens=500,
+            trace_id=self._new_trace_id("summary"),
+        )
 
-    def _chat_completion(self, prompt: str, timeout: int = 60) -> Optional[str]:
+    def _chat_json_completion(
+        self, prompt: str, timeout: int = 60, trace_id: Optional[str] = None
+    ) -> Optional[Dict[str, Any]]:
+        current_prompt = prompt
+        max_attempts = self.max_json_retry + 1
+
+        for attempt in range(max_attempts):
+            raw = self._chat_completion(
+                current_prompt,
+                timeout=timeout,
+                system_prompt=self._JSON_SYSTEM_PROMPT,
+                temperature=0.2,
+                max_tokens=700,
+                trace_id=trace_id,
+            )
+            if not raw:
+                return None
+
+            parsed = self._parse_json_payload(raw)
+            if parsed is not None:
+                if attempt > 0:
+                    logger.info(
+                        "LLM JSON recovered after retry trace_id=%s attempt=%s",
+                        trace_id,
+                        attempt + 1,
+                    )
+                return parsed
+
+            logger.warning(
+                "LLM JSON parse failed trace_id=%s attempt=%s/%s",
+                trace_id,
+                attempt + 1,
+                max_attempts,
+            )
+            if attempt < max_attempts - 1:
+                current_prompt = self._build_strict_json_retry_prompt(prompt, raw)
+
+        logger.error("LLM JSON parse exhausted retries trace_id=%s", trace_id)
+        return None
+
+    def chat_json_completion(
+        self, prompt: str, timeout: int = 60, trace_id: Optional[str] = None
+    ) -> Optional[Dict[str, Any]]:
+        return self._chat_json_completion(
+            prompt=prompt,
+            timeout=timeout,
+            trace_id=trace_id,
+        )
+
+    def _chat_completion(
+        self,
+        prompt: str,
+        timeout: int = 60,
+        system_prompt: Optional[str] = None,
+        temperature: float = 0.2,
+        max_tokens: int = 500,
+        trace_id: Optional[str] = None,
+    ) -> Optional[str]:
         url = f"{self.base_url}/chat/completions"
 
         data = {
@@ -320,40 +421,176 @@ Do not invent results. If the output is inconclusive, say what should be checked
             "messages": [
                 {
                     "role": "system",
-                    "content": "You are a Linux system admin assistant. You MUST respond with valid JSON only. No markdown, no explanations outside JSON.",
+                    "content": system_prompt or self._JSON_SYSTEM_PROMPT,
                 },
                 {"role": "user", "content": prompt},
             ],
-            "temperature": 1,
-            "max_tokens": 500,
+            "temperature": temperature,
+            "max_tokens": max_tokens,
         }
-
-        req = urllib.request.Request(
-            url,
-            data=json.dumps(data).encode(),
-            headers={
-                "Content-Type": "application/json",
-                "Authorization": f"Bearer {self.api_key}",
-            },
-        )
+        wait_start = time.monotonic()
+        acquired = self._semaphore.acquire(timeout=self.acquire_timeout_seconds)
+        queue_wait_ms = int((time.monotonic() - wait_start) * 1000)
+        if not acquired:
+            logger.warning(
+                "LLM queue timeout trace_id=%s wait_ms=%s", trace_id, queue_wait_ms
+            )
+            return None
 
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                result = json.loads(resp.read().decode())
-                if "choices" in result and len(result["choices"]) > 0:
-                    content = result["choices"][0]["message"]["content"]
-                    # Extract JSON from markdown code blocks if present
-                    if "```json" in content:
-                        content = content.split("```json")[1].split("```")[0].strip()
-                    elif "```" in content:
-                        content = content.split("```")[1].split("```")[0].strip()
-                    return content
-        except urllib.error.HTTPError as e:
-            logger.error(f"LLM API error: {e.code} - {e.read().decode()}")
-        except Exception as e:
-            logger.error(f"LLM request failed: {e}")
+            if queue_wait_ms > 50:
+                logger.info(
+                    "LLM queued trace_id=%s wait_ms=%s", trace_id, queue_wait_ms
+                )
+
+            for attempt in range(self.max_http_retry + 1):
+                req = urllib.request.Request(
+                    url,
+                    data=json.dumps(data).encode(),
+                    headers={
+                        "Content-Type": "application/json",
+                        "Authorization": f"Bearer {self.api_key}",
+                    },
+                )
+                try:
+                    with urllib.request.urlopen(req, timeout=timeout) as resp:
+                        result = json.loads(resp.read().decode())
+                        choices = result.get("choices", [])
+                        if not choices:
+                            logger.warning(
+                                "LLM empty choices trace_id=%s attempt=%s",
+                                trace_id,
+                                attempt + 1,
+                            )
+                            return None
+                        return str(choices[0].get("message", {}).get("content", ""))
+                except urllib.error.HTTPError as e:
+                    body = e.read().decode(errors="ignore")
+                    if (
+                        e.code in (429, 500, 502, 503, 504)
+                        and attempt < self.max_http_retry
+                    ):
+                        backoff = self._retry_backoff_seconds(attempt)
+                        logger.warning(
+                            "LLM API transient error trace_id=%s code=%s attempt=%s/%s backoff=%.2fs",
+                            trace_id,
+                            e.code,
+                            attempt + 1,
+                            self.max_http_retry + 1,
+                            backoff,
+                        )
+                        time.sleep(backoff)
+                        continue
+                    logger.error(
+                        "LLM API error trace_id=%s code=%s body=%s",
+                        trace_id,
+                        e.code,
+                        body,
+                    )
+                    return None
+                except Exception as e:
+                    if attempt < self.max_http_retry:
+                        backoff = self._retry_backoff_seconds(attempt)
+                        logger.warning(
+                            "LLM request failed trace_id=%s attempt=%s/%s err=%s backoff=%.2fs",
+                            trace_id,
+                            attempt + 1,
+                            self.max_http_retry + 1,
+                            e,
+                            backoff,
+                        )
+                        time.sleep(backoff)
+                        continue
+                    logger.error(f"LLM request failed trace_id={trace_id}: {e}")
+                    return None
+        finally:
+            self._semaphore.release()
 
         return None
+
+    def _new_trace_id(self, prefix: str) -> str:
+        with self._trace_lock:
+            self._trace_seq += 1
+            seq = self._trace_seq
+        return f"{prefix}_{int(time.time() * 1000)}_{seq}"
+
+    def _retry_backoff_seconds(self, attempt: int) -> float:
+        base = min(1.6, 0.25 * (2**attempt))
+        jitter = random.uniform(0.0, 0.2)
+        return base + jitter
+
+    def _parse_json_payload(self, raw: str) -> Optional[Dict[str, Any]]:
+        if not raw:
+            return None
+
+        candidate = raw.strip()
+        for parser_input in (
+            candidate,
+            self._strip_code_fence(candidate),
+            self._extract_first_json_object(candidate),
+        ):
+            if not parser_input:
+                continue
+            try:
+                parsed = json.loads(parser_input)
+                if isinstance(parsed, dict):
+                    return parsed
+            except json.JSONDecodeError:
+                continue
+
+        return None
+
+    def _strip_code_fence(self, raw: str) -> str:
+        text = raw.strip()
+        if not text.startswith("```"):
+            return text
+        fence_end = text.rfind("```")
+        if fence_end <= 2:
+            return text
+        inner = text[3:fence_end]
+        if inner.startswith("json"):
+            inner = inner[4:]
+        return inner.strip()
+
+    def _extract_first_json_object(self, raw: str) -> Optional[str]:
+        text = raw.strip()
+        starts = [idx for idx, ch in enumerate(text) if ch == "{"]
+        for start in starts:
+            depth = 0
+            in_string = False
+            escaping = False
+            for idx in range(start, len(text)):
+                ch = text[idx]
+                if in_string:
+                    if escaping:
+                        escaping = False
+                    elif ch == "\\":
+                        escaping = True
+                    elif ch == '"':
+                        in_string = False
+                    continue
+
+                if ch == '"':
+                    in_string = True
+                    continue
+                if ch == "{":
+                    depth += 1
+                    continue
+                if ch == "}":
+                    depth -= 1
+                    if depth == 0:
+                        return text[start : idx + 1]
+        return None
+
+    def _build_strict_json_retry_prompt(self, original_prompt: str, raw: str) -> str:
+        raw_excerpt = raw[:1200]
+        return (
+            f"{original_prompt}\n\n"
+            "Previous output was not valid JSON. "
+            "Now return exactly one valid JSON object only.\n"
+            "Do not use markdown fences. Do not add explanation text.\n"
+            f"Invalid output excerpt:\n{raw_excerpt}"
+        )
 
     def _tool_prompt_fragment(self, tool: Dict[str, Any]) -> str:
         params = tool.get("parameters", {}).get("properties", {})

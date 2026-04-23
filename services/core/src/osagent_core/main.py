@@ -1,7 +1,10 @@
 import argparse
+import copy
+import hashlib
 import logging
 import os
 import sys
+import threading
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -51,6 +54,62 @@ provider_registry: Optional[ProviderRegistry] = None
 resource_session_store: Optional[ResourceSessionStore] = None
 global_orchestrator: Optional[GlobalOrchestrator] = None
 guardian_orchestrator: Optional[GuardianOrchestrator] = None
+
+
+class _InflightIntentEntry:
+    def __init__(self):
+        self.event = threading.Event()
+        self.result: Optional[Dict[str, Any]] = None
+        self.error: Optional[Exception] = None
+
+
+class IntentRequestDeduper:
+    def __init__(self, wait_timeout_seconds: float = 90.0):
+        self.wait_timeout_seconds = max(1.0, wait_timeout_seconds)
+        self._lock = threading.Lock()
+        self._inflight: Dict[str, _InflightIntentEntry] = {}
+
+    def run(self, key: str, fn):
+        with self._lock:
+            entry = self._inflight.get(key)
+            if entry is None:
+                entry = _InflightIntentEntry()
+                self._inflight[key] = entry
+                is_leader = True
+            else:
+                is_leader = False
+
+        if is_leader:
+            try:
+                result = fn()
+                entry.result = result
+            except Exception as error:  # pragma: no cover - passthrough
+                entry.error = error
+            finally:
+                entry.event.set()
+                with self._lock:
+                    self._inflight.pop(key, None)
+
+            if entry.error:
+                raise entry.error
+            return result, "leader"
+
+        if not entry.event.wait(timeout=self.wait_timeout_seconds):
+            logger.warning("Intent dedupe wait timeout key=%s", key[:12])
+            return fn(), "timeout_bypass"
+
+        if entry.error:
+            raise entry.error
+        return copy.deepcopy(entry.result), "follower"
+
+
+intent_deduper = IntentRequestDeduper(
+    wait_timeout_seconds=float(os.getenv("OSAGENT_INTENT_DEDUPE_WAIT_SECONDS", "90"))
+)
+intent_dedupe_enabled = (
+    os.getenv("OSAGENT_INTENT_DEDUPE_ENABLED", "1").strip().lower()
+    not in {"0", "false", "off"}
+)
 
 
 class IntentRequest(BaseModel):
@@ -375,6 +434,56 @@ def _sync_runtime_hosts(
                 session_id, node, provider_registry.list_providers()
             )
     return bound_nodes
+
+
+def _intent_dedupe_key(request: IntentRequest) -> str:
+    normalized = {
+        "session_id": request.session_id or "default",
+        "text": request.text.strip(),
+        "target_hosts": sorted(request.target_hosts or ["localhost"]),
+        "dry_run": bool(request.dry_run),
+        "env_tag": request.env_tag,
+        "user": request.user,
+        "danger_acknowledged": bool(request.danger_acknowledged),
+    }
+    payload = json.dumps(normalized, ensure_ascii=False, sort_keys=True)
+    digest = hashlib.sha256(payload.encode()).hexdigest()
+    return f"intent:{digest}"
+
+
+def _process_intent_sync(request: IntentRequest) -> Dict[str, Any]:
+    if not agent_loop:
+        raise RuntimeError("agent loop unavailable")
+
+    def run_once() -> Dict[str, Any]:
+        _sync_runtime_hosts(
+            request.target_hosts,
+            request.env_tag,
+            request.dry_run,
+            request.session_id,
+        )
+        return agent_loop.process(
+            request.session_id or "default",
+            request.text,
+            request.target_hosts,
+            request.dry_run,
+            request.env_tag,
+            request.user,
+        )
+
+    if intent_dedupe_enabled:
+        dedupe_key = _intent_dedupe_key(request)
+        result, dedupe_mode = intent_deduper.run(dedupe_key, run_once)
+        if dedupe_mode != "leader":
+            logger.info(
+                "Intent dedupe hit mode=%s key=%s", dedupe_mode, dedupe_key[:12]
+            )
+        running_state = dict(result.get("running_state") or {})
+        running_state["dedupe"] = dedupe_mode
+        result["running_state"] = running_state
+        return result
+
+    return run_once()
 
 
 @app.get("/health")
@@ -717,21 +826,7 @@ async def process_intent(request: IntentRequest):
     if not agent_loop or not node_registry:
         raise HTTPException(status_code=503, detail="Service not ready")
 
-    _sync_runtime_hosts(
-        request.target_hosts,
-        request.env_tag,
-        request.dry_run,
-        request.session_id,
-    )
-
-    result = agent_loop.process(
-        request.session_id or "default",
-        request.text,
-        request.target_hosts,
-        request.dry_run,
-        request.env_tag,
-        request.user,
-    )
+    result = await asyncio.to_thread(_process_intent_sync, request)
 
     return Response(**result)
 
@@ -740,22 +835,7 @@ async def process_intent(request: IntentRequest):
 async def preview_intent(request: IntentRequest):
     if not agent_loop or not node_registry:
         raise HTTPException(status_code=503, detail="Service not ready")
-
-    _sync_runtime_hosts(
-        request.target_hosts,
-        request.env_tag,
-        request.dry_run,
-        request.session_id,
-    )
-
-    result = agent_loop.process(
-        request.session_id or "default",
-        request.text,
-        request.target_hosts,
-        request.dry_run,
-        request.env_tag,
-        request.user,
-    )
+    result = await asyncio.to_thread(_process_intent_sync, request)
 
     return PreviewResponse(**result)
 
@@ -765,27 +845,13 @@ async def process_intent_stream(request: IntentRequest):
     if not agent_loop or not node_registry:
         raise HTTPException(status_code=503, detail="Service not ready")
 
-    _sync_runtime_hosts(
-        request.target_hosts,
-        request.env_tag,
-        request.dry_run,
-        request.session_id,
-    )
-
     async def event_generator() -> AsyncGenerator[str, None]:
         request_id = f"req_{int(asyncio.get_event_loop().time() * 1000)}"
 
         yield f"data: {json.dumps({'part_type': 'thinking', 'payload': {'text': f'Analyzing: {request.text}', 'is_streaming': True}})}\n\n"
         await asyncio.sleep(0.1)
 
-        result = agent_loop.process(
-            request.session_id or "default",
-            request.text,
-            request.target_hosts,
-            request.dry_run,
-            request.env_tag,
-            request.user,
-        )
+        result = await asyncio.to_thread(_process_intent_sync, request)
 
         stream_parts = result.get("stream_parts", [])
         for part in stream_parts:
@@ -811,27 +877,13 @@ async def preview_intent_stream(request: IntentRequest):
     if not agent_loop or not node_registry:
         raise HTTPException(status_code=503, detail="Service not ready")
 
-    _sync_runtime_hosts(
-        request.target_hosts,
-        request.env_tag,
-        request.dry_run,
-        request.session_id,
-    )
-
     async def event_generator() -> AsyncGenerator[str, None]:
         request_id = f"req_{int(asyncio.get_event_loop().time() * 1000)}"
 
         yield f"data: {json.dumps({'part_type': 'thinking', 'payload': {'text': f'Analyzing: {request.text}', 'is_streaming': True}})}\n\n"
         await asyncio.sleep(0.1)
 
-        result = agent_loop.process(
-            request.session_id or "default",
-            request.text,
-            request.target_hosts,
-            request.dry_run,
-            request.env_tag,
-            request.user,
-        )
+        result = await asyncio.to_thread(_process_intent_sync, request)
 
         stream_parts = result.get("stream_parts", [])
         for part in stream_parts:
