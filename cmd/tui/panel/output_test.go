@@ -86,6 +86,31 @@ func TestOutputPanelScrollKeysUpdateViewport(t *testing.T) {
 	}
 }
 
+func TestOutputPanelStageFilter(t *testing.T) {
+	p := NewOutputPanel()
+	p.SetSize(80, 20)
+	p.AddBlock(OutputBlock{Kind: "decision", Policy: "assistant", Lines: []string{"planner line"}})
+	p.AddBlock(OutputBlock{Kind: "tool", Policy: "tool", ToolName: "check_service", ToolStatus: "running"})
+
+	p.SetStageFilter("P")
+	view := p.View()
+	if !strings.Contains(view, "planner line") {
+		t.Fatalf("expected planner block to remain visible under P filter")
+	}
+	if strings.Contains(view, "CHECK_SERVICE") {
+		t.Fatalf("expected executor block to be hidden under P filter")
+	}
+
+	p.SetStageFilter("E")
+	view = p.View()
+	if !strings.Contains(view, "CHECK_SERVICE") {
+		t.Fatalf("expected executor block to remain visible under E filter")
+	}
+	if strings.Contains(view, "planner line") {
+		t.Fatalf("expected planner block to be hidden under E filter")
+	}
+}
+
 func BenchmarkOutputPanelLargeStream(b *testing.B) {
 	p := NewOutputPanel()
 	p.SetSize(100, 30)

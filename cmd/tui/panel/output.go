@@ -52,6 +52,7 @@ type OutputPanel struct {
 	widthCache     int
 	contentDirty   bool
 	followBottom   bool
+	filterStage    string
 }
 
 func NewOutputPanel() *OutputPanel {
@@ -69,6 +70,7 @@ func NewOutputPanel() *OutputPanel {
 		maxBlocks:      100,
 		contentDirty:   true,
 		followBottom:   true,
+		filterStage:    "",
 	}
 }
 
@@ -134,10 +136,20 @@ func (p *OutputPanel) View() string {
 		shouldFollow := p.followBottom || p.viewport.AtBottom()
 		var content strings.Builder
 		for i, block := range p.blocks {
+			if p.filterStage != "" && stageTagForBlock(block) != p.filterStage {
+				continue
+			}
 			if p.renderedBlocks[i] == "" {
 				p.renderedBlocks[i] = renderBlock(block)
 			}
 			content.WriteString(p.renderedBlocks[i])
+		}
+		if content.Len() == 0 {
+			if p.filterStage == "" {
+				content.WriteString("No output yet.\n")
+			} else {
+				content.WriteString(fmt.Sprintf("No events for filter [%s].\n", p.filterStage))
+			}
 		}
 		p.viewport.SetContent(content.String())
 		if shouldFollow {
@@ -166,6 +178,18 @@ func (p *OutputPanel) SetBlocks(blocks []OutputBlock) {
 	p.followBottom = true
 }
 
+func (p *OutputPanel) SetStageFilter(stage string) {
+	stage = strings.ToUpper(strings.TrimSpace(stage))
+	if stage != "" && stage != "P" && stage != "E" && stage != "R" && stage != "A" {
+		stage = ""
+	}
+	if p.filterStage == stage {
+		return
+	}
+	p.filterStage = stage
+	p.contentDirty = true
+}
+
 func renderBlock(block OutputBlock) string {
 	switch block.Kind {
 	case "thinking":
@@ -178,6 +202,23 @@ func renderBlock(block OutputBlock) string {
 		return renderWarningBlock(block)
 	default:
 		return renderStandardBlock(block)
+	}
+}
+
+func stageTagForBlock(block OutputBlock) string {
+	lower := strings.ToLower(block.Kind + " " + block.Policy + " " + block.Summary + " " + strings.Join(block.Lines, " "))
+	if strings.Contains(lower, "approval") || strings.Contains(lower, "needs_approval") {
+		return "A"
+	}
+	switch {
+	case block.Kind == "thinking" || block.Kind == "decision" || strings.Contains(lower, "plan") || strings.Contains(lower, "preview") || strings.Contains(lower, "question") || strings.Contains(lower, "draft"):
+		return "P"
+	case block.Kind == "tool" || strings.Contains(lower, "tool") || strings.Contains(lower, "exec@") || strings.Contains(lower, "command") || strings.Contains(lower, "execution"):
+		return "E"
+	case block.Kind == "guardrail" || block.Kind == "warning" || block.Kind == "error" || block.Kind == "attention" || strings.Contains(lower, "policy") || strings.Contains(lower, "guardrail") || strings.Contains(lower, "deny") || strings.Contains(lower, "error"):
+		return "R"
+	default:
+		return "E"
 	}
 }
 
@@ -208,7 +249,8 @@ func renderThinkingBlock(block OutputBlock) string {
 		icon = "▶"
 	}
 
-	content.WriteString(headerStyle.Render("  " + icon + " " + title + "  "))
+	stageTag := stageTagForBlock(block)
+	content.WriteString(headerStyle.Render("  [" + stageTag + "] " + icon + " " + title + "  "))
 	content.WriteString("\n")
 
 	if block.IsExpanded || block.IsStreaming {
@@ -261,7 +303,8 @@ func renderToolBlock(block OutputBlock) string {
 		toolName = "tool"
 	}
 
-	content.WriteString(headerStyle.Render("  " + statusIcon + " " + strings.ToUpper(toolName) + "  "))
+	stageTag := stageTagForBlock(block)
+	content.WriteString(headerStyle.Render("  [" + stageTag + "] " + statusIcon + " " + strings.ToUpper(toolName) + "  "))
 	content.WriteString("\n")
 
 	if len(block.ToolParams) > 0 {
@@ -317,7 +360,8 @@ func renderGuardrailBlock(block OutputBlock) string {
 		Background(lipgloss.Color("#292524")).
 		Padding(0, 1)
 
-	content.WriteString(headerStyle.Render("  ⚠ GUARDRAIL  "))
+	stageTag := stageTagForBlock(block)
+	content.WriteString(headerStyle.Render("  [" + stageTag + "] ⚠ GUARDRAIL  "))
 	content.WriteString("\n")
 
 	if len(block.Lines) > 0 {
@@ -361,9 +405,10 @@ func renderWarningBlock(block OutputBlock) string {
 	if block.Kind == "error" || block.IsError {
 		icon = "✗"
 	}
+	stageTag := stageTagForBlock(block)
 
 	if len(block.Lines) > 0 {
-		content.WriteString(baseStyle.Render("  " + icon + " " + strings.Join(block.Lines, "\n  ")))
+		content.WriteString(baseStyle.Render("  [" + stageTag + "] " + icon + " " + strings.Join(block.Lines, "\n  ")))
 		content.WriteString("\n")
 	}
 
@@ -379,6 +424,7 @@ func renderStandardBlock(block OutputBlock) string {
 	if block.Kind != "" {
 		title = strings.ToUpper(block.Kind) + " · " + title
 	}
+	title = "[" + stageTagForBlock(block) + "] " + title
 
 	headerText := headerStyle.Render("  " + title + "  ")
 	stripe := stripeStyle.Render(" ")
