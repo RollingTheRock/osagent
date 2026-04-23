@@ -1,0 +1,3552 @@
+// Copyright (C) 2026 AnalyseDeCircuit
+// SPDX-License-Identifier: GPL-3.0-only
+
+/**
+ * AI Tool Executor
+ *
+ * Dispatches tool calls to the appropriate backend APIs and returns results.
+ * Uses the remote agent (JSON-RPC over SSH) when available, with fallback to
+ * SFTP/exec for basic operations.
+ *
+ * Tools are categorized into three routing modes:
+ * - CONTEXT_FREE: No nodeId needed (list_sessions, list_connections, get_connection_health)
+ * - SESSION_ID: Uses session_id parameter (get_terminal_buffer, search_terminal layered history search)
+ * - NODE_ID: Resolves target node via explicit node_id param or active terminal fallback
+ */
+
+import { nodeIdeExecCommand, nodeGetState, nodeAgentStatus } from '../../api';
+import {
+  nodeAgentReadFile,
+  nodeAgentWriteFile,
+  nodeAgentListTree,
+  nodeAgentGrep,
+  nodeAgentGitStatus,
+} from '../../api';
+import { nodeSftpListDir, nodeSftpPreview, nodeSftpStat, nodeSftpWrite } from '../../api';
+import { api } from '../../api';
+import { ragSearch } from '../../api';
+import type { AiToolResult, AgentFileEntry, TabType } from '../../../types';
+import { CONTEXT_FREE_TOOLS, SESSION_ID_TOOLS } from './toolDefinitions';
+import { useSessionTreeStore } from '../../../store/sessionTreeStore';
+import { useAppStore } from '../../../store/appStore';
+import { useLocalTerminalStore } from '../../../store/localTerminalStore';
+import { useIdeStore } from '../../../store/ideStore';
+import { useSettingsStore } from '../../../store/settingsStore';
+import { getProvider } from '../providerRegistry';
+import { usePluginStore } from '../../../store/pluginStore';
+import { useEventLogStore } from '../../../store/eventLogStore';
+import { useTransferStore } from '../../../store/transferStore';
+import { useRecordingStore } from '../../../store/recordingStore';
+import { useBroadcastStore } from '../../../store/broadcastStore';
+import { findPaneBySessionId, getTerminalBuffer, writeToTerminal, subscribeTerminalOutput, readScreen } from '../../terminalRegistry';
+import { compressOutput } from './outputCompressor';
+import { sanitizeConnectionInfo } from '../contextSanitizer';
+import { MAX_OUTPUT_BYTES } from '../agentConfig';
+
+const MAX_COMMAND_TIMEOUT_SECS = 60;
+const MAX_LIST_DEPTH = 8;
+const MAX_GREP_RESULTS = 200;
+const MAX_PATTERN_LENGTH = 200;
+const AUTO_AWAIT_TIMEOUT_SECS = 30;
+const AUTO_AWAIT_STABLE_SECS = 3;
+
+/**
+ * Shell prompt patterns for detecting command completion.
+ * Matches common bash/zsh/fish/sh prompts at end of line.
+ * Only fires when the prompt-like text is at the very end of output (trailing whitespace allowed).
+ */
+const COMPLETION_PROMPT_RE = /(?:^|\n)[\w@.\-~:\/\[\]\(\) ]*[\$#>%]\s*$/;
+/** Short grace period after prompt detection to catch trailing output */
+const PROMPT_GRACE_MS = 200;
+/** Maximum stability window when output keeps growing */
+const MAX_ADAPTIVE_STABLE_SECS = 5;
+/** Number of buffer tail lines to include when output is empty */
+const EMPTY_OUTPUT_TAIL_LINES = 20;
+/** Default tail window used when only a lightweight snapshot is needed */
+const TERMINAL_BUFFER_TAIL_FALLBACK_LINES = 500;
+
+/** Context needed to execute tools — activeNodeId may be null when no terminal is focused */
+export type ToolExecutionContext = {
+  /** Currently active node ID — null when no terminal is focused */
+  activeNodeId: string | null;
+  /** Whether the active node has remote agent available */
+  activeAgentAvailable: boolean;
+  /** Currently active terminal session ID for implicit session routing */
+  activeSessionId?: string | null;
+  /** Terminal type of the active session, if any */
+  activeTerminalType?: 'terminal' | 'local_terminal' | null;
+  /** If true, tabs created by tools won't steal focus (used by Agent mode) */
+  skipFocus?: boolean;
+};
+
+export type ToolExecutionOptions = {
+  dangerousCommandApproved?: boolean;
+  abortSignal?: AbortSignal;
+};
+
+/** Resolved target for a tool that requires a specific node */
+type ResolvedNode = {
+  nodeId: string;
+  agentAvailable: boolean;
+};
+
+type TerminalOutputSubscription = {
+  getCount: () => number;
+  unsubscribe: () => void;
+};
+
+function makeAbortError(): DOMException {
+  return new DOMException('Generation was stopped.', 'AbortError');
+}
+
+function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) {
+    throw makeAbortError();
+  }
+}
+
+function createTerminalOutputSubscription(sessionId: string): TerminalOutputSubscription {
+  let outputCounter = 0;
+  let unsubscribed = false;
+  const rawUnsubscribe = subscribeTerminalOutput(sessionId, () => {
+    outputCounter += 1;
+  });
+
+  return {
+    getCount: () => outputCounter,
+    unsubscribe: () => {
+      if (unsubscribed) return;
+      unsubscribed = true;
+      rawUnsubscribe();
+    },
+  };
+}
+
+async function waitWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
+  if (!signal) {
+    await new Promise((resolve) => setTimeout(resolve, ms));
+    return;
+  }
+
+  if (signal.aborted) throw makeAbortError();
+
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+
+    const onAbort = () => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', onAbort);
+      reject(makeAbortError());
+    };
+
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+/**
+ * Resolve the target node for a tool call.
+ * Priority: explicit node_id parameter > active terminal's node.
+ */
+async function resolveNodeForTool(
+  explicitNodeId: string | undefined,
+  context: ToolExecutionContext,
+): Promise<ResolvedNode | null> {
+  if (explicitNodeId) {
+    const nodes = useSessionTreeStore.getState().nodes;
+    const node = nodes.find(n => n.id === explicitNodeId);
+    if (!node) return null;
+    try {
+      const snapshot = await nodeGetState(explicitNodeId);
+      if (snapshot.state.readiness !== 'ready') return null;
+    } catch {
+      return null;
+    }
+    let agentAvailable = false;
+    try {
+      const agentStatus = await nodeAgentStatus(explicitNodeId);
+      agentAvailable = agentStatus.type === 'ready';
+    } catch { /* agent unavailable */ }
+    return { nodeId: explicitNodeId, agentAvailable };
+  }
+
+  if (context.activeNodeId) {
+    return { nodeId: context.activeNodeId, agentAvailable: context.activeAgentAvailable };
+  }
+
+  return null;
+}
+
+function resolveActiveSessionId(
+  args: Record<string, unknown>,
+  context: ToolExecutionContext,
+): string {
+  const explicitSessionId = typeof args.session_id === 'string' ? args.session_id.trim() : '';
+  if (explicitSessionId.length > 0) {
+    return explicitSessionId;
+  }
+
+  if (context.activeTerminalType !== 'local_terminal') {
+    return '';
+  }
+
+  return typeof context.activeSessionId === 'string' ? context.activeSessionId.trim() : '';
+}
+
+/**
+ * Execute a tool call and return the result.
+ * Dispatches to the appropriate backend based on tool name and routing category.
+ */
+export async function executeTool(
+  toolName: string,
+  args: Record<string, unknown>,
+  context: ToolExecutionContext,
+  options: ToolExecutionOptions = {},
+): Promise<AiToolResult> {
+  const startTime = Date.now();
+  const toolCallId = `exec-${Date.now()}`;
+  const explicitNodeId = typeof args.node_id === 'string' ? args.node_id.trim() : '';
+
+  try {
+    throwIfAborted(options.abortSignal);
+
+    // Context-free tools — no node required
+    if (CONTEXT_FREE_TOOLS.has(toolName)) {
+      switch (toolName) {
+        case 'list_tabs':
+          return execListTabs(startTime, toolCallId);
+        case 'list_sessions':
+          return await execListSessions(args, startTime, toolCallId);
+        case 'list_connections':
+          return await execListConnections(startTime, toolCallId);
+        case 'get_connection_health':
+          return await execGetConnectionHealth(args, startTime, toolCallId);
+        case 'ide_get_open_files':
+          return execIdeGetOpenFiles(startTime, toolCallId);
+        case 'ide_get_file_content':
+          return execIdeGetFileContent(args, startTime, toolCallId);
+        case 'ide_get_project_info':
+          return execIdeGetProjectInfo(startTime, toolCallId);
+        case 'ide_replace_string':
+          return await execIdeReplaceString(args, startTime, toolCallId);
+        case 'ide_insert_text':
+          return await execIdeInsertText(args, startTime, toolCallId);
+        case 'ide_open_file':
+          return await execIdeOpenFile(args, startTime, toolCallId);
+        case 'ide_create_file':
+          return await execIdeCreateFile(args, startTime, toolCallId);
+        // Local terminal tools
+        case 'local_list_shells':
+          return await execLocalListShells(startTime, toolCallId);
+        case 'local_get_terminal_info':
+          return await execLocalGetTerminalInfo(startTime, toolCallId);
+        case 'local_exec':
+          return await execLocalExec(args, startTime, toolCallId, options.dangerousCommandApproved === true);
+        case 'local_get_drives':
+          return await execLocalGetDrives(startTime, toolCallId);
+        case 'open_local_terminal':
+          return await execOpenLocalTerminal(args, startTime, toolCallId, context.skipFocus);
+        // Navigation tools
+        case 'open_tab':
+          return execOpenTab(args, startTime, toolCallId, context.skipFocus);
+        case 'open_session_tab':
+          return execOpenSessionTab(args, startTime, toolCallId, context.skipFocus);
+        // Settings tools
+        case 'get_settings':
+          return execGetSettings(args, startTime, toolCallId);
+        case 'update_setting':
+          return execUpdateSetting(args, startTime, toolCallId);
+        // Connection pool tools
+        case 'get_pool_stats':
+          return await execGetPoolStats(startTime, toolCallId);
+        case 'set_pool_config':
+          return await execSetPoolConfig(args, startTime, toolCallId);
+        // Connection monitor tools
+        case 'get_all_health':
+          return await execGetAllHealth(startTime, toolCallId);
+        case 'get_resource_metrics':
+          return await execGetResourceMetrics(args, startTime, toolCallId);
+        // Session manager tools
+        case 'list_saved_connections':
+          return await execListSavedConnections(startTime, toolCallId);
+        case 'search_saved_connections':
+          return await execSearchSavedConnections(args, startTime, toolCallId);
+        case 'get_session_tree':
+          return await execGetSessionTree(startTime, toolCallId);
+        case 'connect_saved_session':
+          return await execConnectSavedSession(args, startTime, toolCallId, context.skipFocus);
+        // Plugin manager tools
+        case 'list_plugins':
+          return execListPlugins(startTime, toolCallId);
+        // Status & observability tools
+        case 'get_event_log':
+          return execGetEventLog(args, startTime, toolCallId);
+        case 'get_transfer_status':
+          return execGetTransferStatus(args, startTime, toolCallId);
+        case 'get_recording_status':
+          return execGetRecordingStatus(startTime, toolCallId);
+        case 'get_broadcast_status':
+          return execGetBroadcastStatus(startTime, toolCallId);
+        case 'get_plugin_details':
+          return execGetPluginDetails(args, startTime, toolCallId);
+        // SSH environment & topology tools
+        case 'get_ssh_environment':
+          return await execGetSshEnvironment(startTime, toolCallId);
+        case 'get_topology':
+          return await execGetTopology(startTime, toolCallId);
+        // RAG document search
+        case 'search_docs':
+          return await execSearchDocs(args, startTime, toolCallId);
+        default:
+          return { toolCallId, toolName, success: false, output: '', error: `Unknown context-free tool: ${toolName}`, durationMs: Date.now() - startTime };
+      }
+    }
+
+    // Session-ID tools — route by session_id parameter
+    if (SESSION_ID_TOOLS.has(toolName)) {
+      const sessionId = resolveActiveSessionId(args, context);
+      const routedArgs = sessionId ? { ...args, session_id: sessionId } : args;
+
+      switch (toolName) {
+        case 'get_terminal_buffer':
+          return await execGetTerminalBuffer(routedArgs, startTime, toolCallId);
+        case 'search_terminal':
+          return await execSearchTerminal(routedArgs, startTime, toolCallId);
+        case 'await_terminal_output':
+          return await execAwaitTerminalOutput(routedArgs, startTime, toolCallId, options.abortSignal);
+        case 'send_control_sequence':
+          return await execSendControlSequence(routedArgs, startTime, toolCallId, options.abortSignal);
+        case 'batch_exec':
+          return await execBatchExec(routedArgs, startTime, toolCallId, options.abortSignal);
+        case 'read_screen':
+          return execReadScreen(routedArgs, startTime, toolCallId);
+        case 'send_keys':
+          return await execSendKeys(routedArgs, startTime, toolCallId, options.abortSignal);
+        case 'send_mouse':
+          return await execSendMouse(routedArgs, startTime, toolCallId, options.abortSignal);
+        default:
+          return { toolCallId, toolName, success: false, output: '', error: `Unknown session tool: ${toolName}`, durationMs: Date.now() - startTime };
+      }
+    }
+
+    // terminal_exec with session_id: route to interactive terminal path.
+    // Priority: node_id (direct exec) > session_id (terminal send) > active terminal fallback.
+    if (toolName === 'terminal_exec' && explicitNodeId.length === 0) {
+      const sessionId = resolveActiveSessionId(args, context);
+      if (sessionId) {
+        return await execTerminalCommandToSession({ ...args, session_id: sessionId }, sessionId, startTime, toolCallId, options.abortSignal);
+      }
+    }
+
+    // Node-ID tools — resolve target node
+    const resolved = await resolveNodeForTool(explicitNodeId || undefined, context);
+    if (!resolved) {
+      return {
+        toolCallId,
+        toolName,
+        success: false,
+        output: '',
+        error: 'No target node or terminal session available. Use list_sessions to find a target, then pass node_id or session_id.',
+        durationMs: Date.now() - startTime,
+      };
+    }
+
+    switch (toolName) {
+      case 'terminal_exec':
+        return await execTerminalCommand(args, resolved, startTime, toolCallId);
+      case 'read_file':
+        return await execReadFile(args, resolved, startTime, toolCallId);
+      case 'write_file':
+        return await execWriteFile(args, resolved, startTime, toolCallId);
+      case 'list_directory':
+        return await execListDirectory(args, resolved, startTime, toolCallId);
+      case 'grep_search':
+        return await execGrepSearch(args, resolved, startTime, toolCallId);
+      case 'git_status':
+        return await execGitStatus(args, resolved, startTime, toolCallId);
+      case 'list_port_forwards':
+        return await execListPortForwards(args, resolved, startTime, toolCallId);
+      case 'get_detected_ports':
+        return await execGetDetectedPorts(args, resolved, startTime, toolCallId);
+      case 'create_port_forward':
+        return await execCreatePortForward(args, resolved, startTime, toolCallId);
+      case 'stop_port_forward':
+        return await execStopPortForward(args, resolved, startTime, toolCallId);
+      // SFTP tools
+      case 'sftp_list_dir':
+        return await execSftpListDir(args, resolved, startTime, toolCallId);
+      case 'sftp_read_file':
+        return await execSftpReadFile(args, resolved, startTime, toolCallId);
+      case 'sftp_stat':
+        return await execSftpStat(args, resolved, startTime, toolCallId);
+      case 'sftp_get_cwd':
+        return await execSftpGetCwd(resolved, startTime, toolCallId);
+      case 'sftp_write_file':
+        return await execSftpWriteFile(args, resolved, startTime, toolCallId);
+      case 'list_mcp_resources':
+        return await execListMcpResources(startTime, toolCallId);
+      case 'read_mcp_resource':
+        return await execReadMcpResource(args, startTime, toolCallId);
+      default: {
+        // Check if this is an MCP tool (prefixed with mcp::)
+        if (toolName.startsWith('mcp::')) {
+          return await executeMcpTool(toolName, args, startTime, toolCallId);
+        }
+        return { toolCallId, toolName, success: false, output: '', error: `Unknown tool: ${toolName}`, durationMs: Date.now() - startTime };
+      }
+    }
+  } catch (e) {
+    return {
+      toolCallId,
+      toolName,
+      success: false,
+      output: '',
+      error: e instanceof Error ? e.message : String(e),
+      durationMs: Date.now() - startTime,
+    };
+  }
+}
+
+function truncateOutput(output: string): { text: string; truncated: boolean } {
+  const compressed = compressOutput(output);
+  if (compressed.length <= MAX_OUTPUT_BYTES) return { text: compressed, truncated: false };
+  return { text: compressed.slice(0, MAX_OUTPUT_BYTES) + '\n... (output truncated)', truncated: true };
+}
+
+function clamp(value: number, minimum: number, maximum: number): number {
+  return Math.min(Math.max(value, minimum), maximum);
+}
+
+function hasPotentiallyCatastrophicRegex(pattern: string): boolean {
+  return /(\([^)]*[+*][^)]*\))[+*]|([+*])\1/.test(pattern);
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// Individual Tool Executors
+// ═══════════════════════════════════════════════════════════════════════════
+
+async function execTerminalCommand(
+  args: Record<string, unknown>,
+  resolved: ResolvedNode,
+  startTime: number,
+  toolCallId: string,
+): Promise<AiToolResult> {
+  const command = typeof args.command === 'string' ? args.command.trim() : '';
+  if (!command) {
+    return { toolCallId, toolName: 'terminal_exec', success: false, output: '', error: 'Missing required argument: command', durationMs: Date.now() - startTime };
+  }
+
+  const cwd = args.cwd as string | undefined;
+  const timeoutSecs = clamp(Number(args.timeout_secs) || 30, 1, MAX_COMMAND_TIMEOUT_SECS);
+
+  const result = await nodeIdeExecCommand(resolved.nodeId, command, cwd, timeoutSecs);
+  const combined = result.stderr
+    ? `${result.stdout}\n--- stderr ---\n${result.stderr}`
+    : result.stdout;
+
+  // Apply semantic sampling on verbose output to focus on errors/commands
+  const lines = combined.split('\n');
+  const processed = lines.length > 100 ? semanticSample(lines, 200).join('\n') : combined;
+
+  const { text, truncated } = truncateOutput(processed);
+
+  return {
+    toolCallId,
+    toolName: 'terminal_exec',
+    success: result.exitCode === 0 || result.exitCode === null,
+    output: text,
+    error: result.exitCode !== 0 && result.exitCode !== null ? `Exit code: ${result.exitCode}` : undefined,
+    truncated,
+    durationMs: Date.now() - startTime,
+  };
+}
+
+async function execTerminalCommandToSession(
+  args: Record<string, unknown>,
+  sessionId: string,
+  startTime: number,
+  toolCallId: string,
+  abortSignal?: AbortSignal,
+): Promise<AiToolResult> {
+  const command = typeof args.command === 'string' ? args.command.trim() : '';
+  if (!command) {
+    return { toolCallId, toolName: 'terminal_exec', success: false, output: '', error: 'Missing required argument: command', durationMs: Date.now() - startTime };
+  }
+
+  const paneId = findPaneBySessionId(sessionId);
+  if (!paneId) {
+    return {
+      toolCallId,
+      toolName: 'terminal_exec',
+      success: false,
+      output: '',
+      error: `Open terminal session not found: ${sessionId}`,
+      durationMs: Date.now() - startTime,
+    };
+  }
+
+  // Pre-command snapshot: take BEFORE writing command to avoid race condition
+  // where backend buffer updates before our snapshot read completes.
+  const preSnapshotLineCount = await readBufferLineCount(sessionId);
+  if (preSnapshotLineCount !== null) {
+    console.debug(`[AI:ToolExec] pre-command snapshot: ${preSnapshotLineCount} lines`);
+  }
+
+  const outputSubscription = createTerminalOutputSubscription(sessionId);
+  try {
+    const sent = writeToTerminal(paneId, `${command}\r`);
+    if (!sent) {
+      return {
+        toolCallId,
+        toolName: 'terminal_exec',
+        success: false,
+        output: '',
+        error: `Terminal session is not writable: ${sessionId}`,
+        durationMs: Date.now() - startTime,
+      };
+    }
+
+    // Auto-await output (default: true)
+    const awaitOutput = args.await_output !== false;
+    if (!awaitOutput) {
+      return {
+        toolCallId,
+        toolName: 'terminal_exec',
+        success: true,
+        output: `Command sent to terminal session ${sessionId}: ${command}`,
+        durationMs: Date.now() - startTime,
+      };
+    }
+
+    const waitResult = await waitForTerminalOutput(
+      sessionId,
+      AUTO_AWAIT_TIMEOUT_SECS,
+      AUTO_AWAIT_STABLE_SECS,
+      null,
+      startTime,
+      preSnapshotLineCount,
+      abortSignal,
+      outputSubscription,
+    );
+
+    if (waitResult.error === 'Generation was stopped.') {
+      return {
+        toolCallId,
+        toolName: 'terminal_exec',
+        success: false,
+        output: `Command was sent to terminal session ${sessionId} before generation stopped: ${command}`,
+        error: waitResult.error,
+        durationMs: Date.now() - startTime,
+      };
+    }
+
+    return {
+      toolCallId,
+      toolName: 'terminal_exec',
+      success: waitResult.success,
+      output: waitResult.output,
+      error: waitResult.error,
+      truncated: waitResult.truncated,
+      durationMs: Date.now() - startTime,
+    };
+  } finally {
+    outputSubscription.unsubscribe();
+  }
+}
+
+async function execReadFile(
+  args: Record<string, unknown>,
+  resolved: ResolvedNode,
+  startTime: number,
+  toolCallId: string,
+): Promise<AiToolResult> {
+  const path = args.path as string;
+  if (!path) {
+    return { toolCallId, toolName: 'read_file', success: false, output: '', error: 'Missing required argument: path', durationMs: Date.now() - startTime };
+  }
+
+  if (resolved.agentAvailable) {
+    const result = await nodeAgentReadFile(resolved.nodeId, path);
+    const { text, truncated } = truncateOutput(result.content);
+    return { toolCallId, toolName: 'read_file', success: true, output: text, truncated, durationMs: Date.now() - startTime };
+  }
+
+  // Fallback: exec cat via SSH
+  const result = await nodeIdeExecCommand(resolved.nodeId, `cat ${shellEscape(path)}`, undefined, 10);
+  const { text, truncated } = truncateOutput(result.stdout);
+  return {
+    toolCallId,
+    toolName: 'read_file',
+    success: result.exitCode === 0,
+    output: text,
+    error: result.exitCode !== 0 ? result.stderr : undefined,
+    truncated,
+    durationMs: Date.now() - startTime,
+  };
+}
+
+async function execWriteFile(
+  args: Record<string, unknown>,
+  resolved: ResolvedNode,
+  startTime: number,
+  toolCallId: string,
+): Promise<AiToolResult> {
+  const path = args.path as string;
+  const content = args.content as string;
+  if (!path || content === undefined) {
+    return { toolCallId, toolName: 'write_file', success: false, output: '', error: 'Missing required arguments: path, content', durationMs: Date.now() - startTime };
+  }
+
+  if (resolved.agentAvailable) {
+    const result = await nodeAgentWriteFile(resolved.nodeId, path, content);
+    return { toolCallId, toolName: 'write_file', success: true, output: `Written ${result.size} bytes to ${path} (hash: ${result.hash})`, durationMs: Date.now() - startTime };
+  }
+
+  return {
+    toolCallId,
+    toolName: 'write_file',
+    success: false,
+    output: '',
+    error: 'write_file requires remote agent support and is unavailable on exec fallback',
+    durationMs: Date.now() - startTime,
+  };
+}
+
+async function execListDirectory(
+  args: Record<string, unknown>,
+  resolved: ResolvedNode,
+  startTime: number,
+  toolCallId: string,
+): Promise<AiToolResult> {
+  const path = args.path as string;
+  if (!path) {
+    return { toolCallId, toolName: 'list_directory', success: false, output: '', error: 'Missing required argument: path', durationMs: Date.now() - startTime };
+  }
+
+  const maxDepth = clamp(Number(args.max_depth) || 3, 1, MAX_LIST_DEPTH);
+
+  if (resolved.agentAvailable) {
+    const result = await nodeAgentListTree(resolved.nodeId, path, maxDepth, 500);
+    const output = formatTreeEntries(result.entries, '') +
+      (result.truncated ? '\n... (listing truncated)' : '');
+    const { text, truncated } = truncateOutput(output);
+    return { toolCallId, toolName: 'list_directory', success: true, output: text, truncated, durationMs: Date.now() - startTime };
+  }
+
+  // Fallback: ls via SSH
+  const result = await nodeIdeExecCommand(resolved.nodeId, `ls -la ${shellEscape(path)}`, undefined, 10);
+  const { text, truncated } = truncateOutput(result.stdout);
+  return {
+    toolCallId,
+    toolName: 'list_directory',
+    success: result.exitCode === 0,
+    output: text,
+    error: result.exitCode !== 0 ? result.stderr : undefined,
+    truncated,
+    durationMs: Date.now() - startTime,
+  };
+}
+
+/** Group grep matches by file path to reduce path repetition in output */
+function formatGrepResults(matches: Array<{ path: string; line: number; text: string }>): string {
+  if (matches.length === 0) return 'No matches found.';
+  const grouped = new Map<string, Array<{ line: number; text: string }>>();
+  for (const m of matches) {
+    let arr = grouped.get(m.path);
+    if (!arr) { arr = []; grouped.set(m.path, arr); }
+    arr.push({ line: m.line, text: m.text });
+  }
+  const parts: string[] = [];
+  for (const [path, items] of grouped) {
+    parts.push(`${path}:`);
+    for (const item of items) {
+      parts.push(`  L${item.line}: ${item.text}`);
+    }
+  }
+  return parts.join('\n');
+}
+
+async function execGrepSearch(
+  args: Record<string, unknown>,
+  resolved: ResolvedNode,
+  startTime: number,
+  toolCallId: string,
+): Promise<AiToolResult> {
+  const pattern = args.pattern as string;
+  const path = args.path as string;
+  if (!pattern || !path) {
+    return { toolCallId, toolName: 'grep_search', success: false, output: '', error: 'Missing required arguments: pattern, path', durationMs: Date.now() - startTime };
+  }
+
+  const caseSensitive = (args.case_sensitive as boolean) ?? false;
+  const maxResults = clamp(Number(args.max_results) || 50, 1, MAX_GREP_RESULTS);
+
+  if (pattern.length > MAX_PATTERN_LENGTH) {
+    return { toolCallId, toolName: 'grep_search', success: false, output: '', error: `Pattern too long (max ${MAX_PATTERN_LENGTH} characters)`, durationMs: Date.now() - startTime };
+  }
+
+  if (hasPotentiallyCatastrophicRegex(pattern)) {
+    return { toolCallId, toolName: 'grep_search', success: false, output: '', error: 'Pattern rejected: potentially catastrophic regular expression', durationMs: Date.now() - startTime };
+  }
+
+  if (resolved.agentAvailable) {
+    const matches = await nodeAgentGrep(resolved.nodeId, pattern, path, caseSensitive, maxResults);
+    const output = formatGrepResults(matches);
+    const { text, truncated } = truncateOutput(output);
+    return { toolCallId, toolName: 'grep_search', success: true, output: text, truncated, durationMs: Date.now() - startTime };
+  }
+
+  // Fallback: grep via SSH
+  const flags = caseSensitive ? '-rn' : '-rni';
+  const result = await nodeIdeExecCommand(
+    resolved.nodeId,
+    `grep ${flags} --max-count=${maxResults} ${shellEscape(pattern)} ${shellEscape(path)}`,
+    undefined,
+    15,
+  );
+  if (result.exitCode !== 0 && result.exitCode !== 1) {
+    return {
+      toolCallId,
+      toolName: 'grep_search',
+      success: false,
+      output: '',
+      error: result.stderr || `grep failed with exit code ${result.exitCode}`,
+      durationMs: Date.now() - startTime,
+    };
+  }
+
+  const { text, truncated } = truncateOutput(result.exitCode === 1 ? 'No matches found.' : (result.stdout || 'No matches found.'));
+  return {
+    toolCallId,
+    toolName: 'grep_search',
+    success: true, // grep returns exit 1 when no match — not an error
+    output: text,
+    truncated,
+    durationMs: Date.now() - startTime,
+  };
+}
+
+async function execGitStatus(
+  args: Record<string, unknown>,
+  resolved: ResolvedNode,
+  startTime: number,
+  toolCallId: string,
+): Promise<AiToolResult> {
+  const path = args.path as string;
+  if (!path) {
+    return { toolCallId, toolName: 'git_status', success: false, output: '', error: 'Missing required argument: path', durationMs: Date.now() - startTime };
+  }
+
+  if (resolved.agentAvailable) {
+    const result = await nodeAgentGitStatus(resolved.nodeId, path);
+    const files = result.files.map((f) => `${f.status} ${f.path}`).join('\n');
+    const output = `Branch: ${result.branch}\n${files || '(clean working tree)'}`;
+    const { text, truncated } = truncateOutput(output);
+    return { toolCallId, toolName: 'git_status', success: true, output: text, truncated, durationMs: Date.now() - startTime };
+  }
+
+  // Fallback: git status via SSH
+  const result = await nodeIdeExecCommand(resolved.nodeId, 'git status --short --branch', path, 10);
+  const { text, truncated } = truncateOutput(result.stdout);
+  return {
+    toolCallId,
+    toolName: 'git_status',
+    success: result.exitCode === 0,
+    output: text,
+    error: result.exitCode !== 0 ? result.stderr : undefined,
+    truncated,
+    durationMs: Date.now() - startTime,
+  };
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// Context-Free Tool Executors
+// ═══════════════════════════════════════════════════════════════════════════
+
+function execListTabs(
+  startTime: number,
+  toolCallId: string,
+): AiToolResult {
+  const { tabs, activeTabId } = useAppStore.getState();
+  if (tabs.length === 0) {
+    return { toolCallId, toolName: 'list_tabs', success: true, output: 'No tabs open.', durationMs: Date.now() - startTime };
+  }
+
+  const lines = tabs.map((tab, i) => {
+    const active = tab.id === activeTabId ? ' ★' : '';
+    const session = tab.sessionId ? ` session=${tab.sessionId}` : '';
+    const node = tab.nodeId ? ` node=${tab.nodeId}` : '';
+    return `${i + 1}. [${tab.type}] id=${tab.id} "${tab.title}"${session}${node}${active}`;
+  });
+
+  lines.push(`\nActive tab: ${activeTabId ?? '(none)'}`);
+  lines.push(`Total: ${tabs.length} tab(s)`);
+  return { toolCallId, toolName: 'list_tabs', success: true, output: lines.join('\n'), durationMs: Date.now() - startTime };
+}
+
+async function execListSessions(
+  args: Record<string, unknown>,
+  startTime: number,
+  toolCallId: string,
+): Promise<AiToolResult> {
+  const filter = (args.session_type as string) || 'all';
+  const lines: string[] = [];
+
+  if (filter === 'all' || filter === 'ssh') {
+    const nodes = useSessionTreeStore.getState().nodes;
+    const connections = useAppStore.getState().connections;
+
+    lines.push('## SSH Sessions');
+    const sshNodes = nodes.filter(n => n.runtime?.connectionId || n.runtime?.status === 'connected' || n.runtime?.status === 'active');
+    if (sshNodes.length === 0) {
+      lines.push('(none)');
+    } else {
+      for (const node of sshNodes) {
+        const conn = node.runtime.connectionId ? connections.get(node.runtime.connectionId) : undefined;
+        const status = node.runtime.status || 'unknown';
+        const terminals = node.runtime.terminalIds?.length ?? 0;
+        const host = conn ? sanitizeConnectionInfo(conn.username, conn.host, conn.port) : sanitizeConnectionInfo(node.username || '?', node.host || '?', node.port || 22);
+        const env = conn?.remoteEnv
+          ? ` (${conn.remoteEnv.osType}${conn.remoteEnv.osVersion ? ' ' + conn.remoteEnv.osVersion : ''})`
+          : '';
+        const terminalIds = node.runtime.terminalIds?.length
+          ? ` [terminals: ${node.runtime.terminalIds.join(', ')}]`
+          : '';
+        lines.push(`- [${status}] node_id=${node.id} → ${host}${env} — ${terminals} terminal(s)${terminalIds}`);
+      }
+    }
+    lines.push('');
+  }
+
+  if (filter === 'all' || filter === 'local') {
+    const localTerminals = useLocalTerminalStore.getState().terminals;
+
+    lines.push('## Local Terminals');
+    if (localTerminals.size === 0) {
+      lines.push('(none)');
+    } else {
+      for (const [sessionId, info] of localTerminals) {
+        const shellName = info.shell?.label || info.shell?.path || 'shell';
+        const state = info.running ? 'running' : 'stopped';
+        lines.push(`- session_id=${sessionId} → ${shellName} (${state})`);
+      }
+    }
+  }
+
+  const output = lines.join('\n');
+  return { toolCallId, toolName: 'list_sessions', success: true, output, durationMs: Date.now() - startTime };
+}
+
+async function execListConnections(
+  startTime: number,
+  toolCallId: string,
+): Promise<AiToolResult> {
+  const connections = await api.sshListConnections();
+  if (connections.length === 0) {
+    return { toolCallId, toolName: 'list_connections', success: true, output: 'No SSH connections.', durationMs: Date.now() - startTime };
+  }
+
+  const lines = connections.map(conn => {
+    const env = conn.remoteEnv
+      ? ` (${conn.remoteEnv.osType}${conn.remoteEnv.osVersion ? ' ' + conn.remoteEnv.osVersion : ''})`
+      : '';
+    return `- [${conn.state}] id=${conn.id} → ${sanitizeConnectionInfo(conn.username, conn.host, conn.port)}${env} — ${conn.terminalIds.length} terminal(s), ${conn.forwardIds.length} forward(s), keepAlive=${conn.keepAlive}`;
+  });
+
+  return { toolCallId, toolName: 'list_connections', success: true, output: lines.join('\n'), durationMs: Date.now() - startTime };
+}
+
+async function execGetConnectionHealth(
+  args: Record<string, unknown>,
+  startTime: number,
+  toolCallId: string,
+): Promise<AiToolResult> {
+  const nodeId = args.node_id as string | undefined;
+
+  if (nodeId) {
+    // Specific node health
+    const nodes = useSessionTreeStore.getState().nodes;
+    const node = nodes.find(n => n.id === nodeId);
+    if (!node) {
+      return { toolCallId, toolName: 'get_connection_health', success: false, output: '', error: `Node not found: ${nodeId}`, durationMs: Date.now() - startTime };
+    }
+    const terminalId = node.runtime.terminalIds?.[0];
+    if (!terminalId) {
+      return { toolCallId, toolName: 'get_connection_health', success: false, output: '', error: 'No terminal sessions on this node.', durationMs: Date.now() - startTime };
+    }
+    const health = await api.getQuickHealth(terminalId);
+    return {
+      toolCallId, toolName: 'get_connection_health', success: true,
+      output: `Status: ${health.status}, Latency: ${health.latency_ms !== null ? health.latency_ms + 'ms' : 'N/A'}, Message: ${health.message}`,
+      durationMs: Date.now() - startTime,
+    };
+  }
+
+  // All connections health
+  const allHealth = await api.getAllHealthStatus();
+  const entries = Object.entries(allHealth);
+  if (entries.length === 0) {
+    return { toolCallId, toolName: 'get_connection_health', success: true, output: 'No active connections.', durationMs: Date.now() - startTime };
+  }
+  const lines = entries.map(([sessionId, h]) =>
+    `- session=${sessionId}: ${h.status}, latency=${h.latency_ms !== null ? h.latency_ms + 'ms' : 'N/A'}`
+  );
+  return { toolCallId, toolName: 'get_connection_health', success: true, output: lines.join('\n'), durationMs: Date.now() - startTime };
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// Session-ID Tool Executors
+// ═══════════════════════════════════════════════════════════════════════════
+
+/**
+ * Semantic buffer sampling: keeps the last TAIL_SIZE lines in full,
+ * then filters the older lines to retain only "interesting" ones
+ * (commands, errors, warnings, status changes). This preserves
+ * context depth while cutting token consumption by 60%+.
+ */
+const SEMANTIC_TAIL_SIZE = 50;
+const SEMANTIC_KEYWORDS = /\b(error|fail|fatal|panic|exception|denied|warning|warn|exit|killed|timeout|refused|not found|no such|segfault|oom|abort|SIGTERM|SIGKILL|SIGSEGV)\b/i;
+const PROMPT_PATTERN = /^[\s]*[\$#>%»›]\s|^\[.*@.*\][\$#]\s|^[a-zA-Z0-9._-]+@[a-zA-Z0-9._-]+[:\s]/;
+const SEPARATOR_PATTERN = /^[-=]{4,}$|^#{1,3}\s/;
+
+function semanticSample(lines: string[], maxLines: number): string[] {
+  if (lines.length <= SEMANTIC_TAIL_SIZE) return lines;
+
+  // Split: older head vs recent tail
+  const tailStart = Math.max(0, lines.length - SEMANTIC_TAIL_SIZE);
+  const tail = lines.slice(tailStart);
+  const head = lines.slice(0, tailStart);
+
+  // Filter head: keep only interesting lines
+  const sampledHead: string[] = [];
+  for (let i = 0; i < head.length; i++) {
+    const line = head[i];
+    if (
+      SEMANTIC_KEYWORDS.test(line) ||
+      PROMPT_PATTERN.test(line) ||
+      SEPARATOR_PATTERN.test(line)
+    ) {
+      sampledHead.push(line);
+    }
+  }
+
+  // Build output — always include omitted marker when lines were filtered
+  const result: string[] = [];
+  const omittedCount = head.length - sampledHead.length;
+  if (sampledHead.length > 0) {
+    result.push(...sampledHead);
+  }
+  if (omittedCount > 0) {
+    result.push(`--- (${omittedCount} lines omitted, ${tail.length} recent lines follow) ---`);
+  }
+  result.push(...tail);
+
+  // Apply maxLines limit — ensure we keep the separator + tail over head
+  if (result.length > maxLines) {
+    // Reserve at least 20% for semantic head, rest for tail
+    const headBudget = Math.min(sampledHead.length, Math.floor(maxLines * 0.2));
+    const tailBudget = Math.max(0, maxLines - headBudget - 1); // -1 for separator
+    const kept: string[] = [];
+    if (headBudget > 0) {
+      kept.push(...sampledHead.slice(-headBudget));
+    }
+    kept.push(`--- (${omittedCount} lines omitted, showing last ${Math.min(tailBudget, tail.length)} lines) ---`);
+    kept.push(...tail.slice(-tailBudget));
+    return kept;
+  }
+
+  return result;
+}
+
+async function execGetTerminalBuffer(
+  args: Record<string, unknown>,
+  startTime: number,
+  toolCallId: string,
+): Promise<AiToolResult> {
+  const sessionId = args.session_id as string;
+  if (!sessionId) {
+    return { toolCallId, toolName: 'get_terminal_buffer', success: false, output: '', error: 'Missing required argument: session_id. Use list_sessions to find session IDs.', durationMs: Date.now() - startTime };
+  }
+  const maxLines = clamp(Number(args.max_lines) || 200, 1, 500);
+
+  const snapshot = await readBufferTail(sessionId, maxLines);
+  if (snapshot) {
+    const { text, truncated } = truncateOutput(snapshot.lines.join('\n'));
+    return { toolCallId, toolName: 'get_terminal_buffer', success: true, output: text || '(empty buffer)', truncated, durationMs: Date.now() - startTime };
+  }
+
+  // Path 2: Frontend terminalRegistry fallback (local terminals + rendered terminals)
+  const paneId = findPaneBySessionId(sessionId);
+  if (paneId) {
+    const buffer = getTerminalBuffer(paneId);
+    if (buffer) {
+      const tailLines = buffer.split('\n').slice(-maxLines);
+      const { text, truncated } = truncateOutput(tailLines.join('\n'));
+      return { toolCallId, toolName: 'get_terminal_buffer', success: true, output: text || '(empty buffer)', truncated, durationMs: Date.now() - startTime };
+    }
+  }
+
+  return { toolCallId, toolName: 'get_terminal_buffer', success: false, output: '', error: 'Session not found or buffer unavailable. Use list_sessions to see available sessions.', durationMs: Date.now() - startTime };
+}
+
+async function execSearchTerminal(
+  args: Record<string, unknown>,
+  startTime: number,
+  toolCallId: string,
+): Promise<AiToolResult> {
+  const sessionId = args.session_id as string;
+  const query = args.query as string;
+  if (!sessionId || !query) {
+    return { toolCallId, toolName: 'search_terminal', success: false, output: '', error: 'Missing required arguments: session_id, query', durationMs: Date.now() - startTime };
+  }
+
+  const maxResults = clamp(Number(args.max_results) || 50, 1, 100);
+  const result = await api.searchTerminalLayered(sessionId, {
+    query,
+    case_sensitive: (args.case_sensitive as boolean) ?? false,
+    regex: (args.regex as boolean) ?? false,
+    whole_word: false,
+    max_matches: maxResults,
+  });
+
+  if (result.error) {
+    return { toolCallId, toolName: 'search_terminal', success: false, output: '', error: result.error, durationMs: Date.now() - startTime };
+  }
+
+  if (result.matches.length === 0) {
+    return { toolCallId, toolName: 'search_terminal', success: true, output: 'No matches found.', durationMs: Date.now() - startTime };
+  }
+
+  const lines = result.matches.map(m => {
+    const sourceLabel = m.source === 'cold' ? '[archived]' : '[recent]';
+    return `${sourceLabel} L${m.line_number}:${m.column_start}: ${m.line_content}`;
+  });
+  const footerParts = [`${result.total_matches} match(es) in ${result.duration_ms}ms`];
+  if (result.truncated) footerParts.push('results truncated');
+  if (result.partial_failure) footerParts.push('partial archived search failure');
+  if (result.archive_status.degraded) footerParts.push('archive degraded');
+  const footer = `\n${footerParts.join(' | ')}`;
+  const { text, truncated } = truncateOutput(lines.join('\n') + footer);
+  return { toolCallId, toolName: 'search_terminal', success: true, output: text, truncated, durationMs: Date.now() - startTime };
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// Shared Terminal Output Waiting Logic
+// ═══════════════════════════════════════════════════════════════════════════
+
+type WaitResult = {
+  success: boolean;
+  output: string;
+  error?: string;
+  truncated?: boolean;
+};
+
+/**
+ * Core logic: wait for new terminal output after a command is sent.
+ * Uses a synchronous notification counter combined with periodic polling
+ * to avoid async-in-callback race conditions with the microtask-coalesced
+ * notification system in terminalRegistry.
+ *
+ * Design: The `onOutput` listener is kept purely synchronous (increments a
+ * counter) so that `notifyTerminalOutput()` fire-and-forget + microtask
+ * coalescing can never swallow it. A `setInterval` poller checks the
+ * counter and performs the actual IPC buffer read in a safe async context.
+ *
+ * Shared by `terminal_exec` (auto-await) and `await_terminal_output`.
+ */
+async function waitForTerminalOutput(
+  sessionId: string,
+  timeoutSecs: number,
+  stableSecs: number,
+  patternRe: RegExp | null,
+  startTime: number,
+  preSnapshotLineCount?: number | null,
+  abortSignal?: AbortSignal,
+  existingSubscription?: TerminalOutputSubscription,
+): Promise<WaitResult> {
+  // Use pre-command snapshot if provided (avoids race condition),
+  // otherwise take a fresh snapshot now.
+  let initialLineCount: number;
+  if (preSnapshotLineCount != null) {
+    initialLineCount = preSnapshotLineCount;
+  } else {
+    const initialSnapshot = await readBufferStats(sessionId, 0);
+    if (initialSnapshot === null) {
+      return { success: false, output: '', error: 'Session not found or buffer unavailable.' };
+    }
+    initialLineCount = initialSnapshot.totalLines;
+  }
+
+  const timeoutMs = timeoutSecs * 1000;
+  const baseStableMs = stableSecs * 1000;
+  const maxStableMs = MAX_ADAPTIVE_STABLE_SECS * 1000;
+  const POLL_INTERVAL_MS = 200;
+
+  console.debug(`[AI:ToolExec] waitForTerminalOutput: initial=${initialLineCount}, timeout=${timeoutSecs}s, stable=${stableSecs}s`);
+
+  const outputSubscription = existingSubscription ?? createTerminalOutputSubscription(sessionId);
+
+  const result = await new Promise<'pattern' | 'prompt' | 'stable' | 'timeout' | 'lost' | 'aborted'>((resolve) => {
+    let stableTimer: ReturnType<typeof setTimeout> | null = null;
+    let promptGraceTimer: ReturnType<typeof setTimeout> | null = null;
+    let pollTimer: ReturnType<typeof setInterval> | null = null;
+    let settled = false;
+    let lastCheckedCounter = 0;  // Tracks which notifications have been processed
+    let checking = false;        // Prevents overlapping async checks
+    let outputBursts = 0;        // Count of new-output detections for adaptive stability
+
+    const done = (reason: 'pattern' | 'prompt' | 'stable' | 'timeout' | 'lost' | 'aborted') => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeoutTimer);
+      if (stableTimer) clearTimeout(stableTimer);
+      if (promptGraceTimer) clearTimeout(promptGraceTimer);
+      if (pollTimer) clearInterval(pollTimer);
+      if (abortSignal && abortHandler) abortSignal.removeEventListener('abort', abortHandler);
+      outputSubscription.unsubscribe();
+      console.debug(`[AI:ToolExec] done: reason=${reason}`);
+      resolve(reason);
+    };
+
+    // Timeout guard
+    const timeoutTimer = setTimeout(() => done('timeout'), Math.max(0, timeoutMs - (Date.now() - startTime)));
+
+    const abortHandler = abortSignal ? () => done('aborted') : null;
+    if (abortSignal) {
+      if (abortSignal.aborted) {
+        done('aborted');
+        return;
+      }
+      abortSignal.addEventListener('abort', abortHandler!, { once: true });
+    }
+
+    // Periodic poller — checks counter and performs async buffer reads safely
+    pollTimer = setInterval(async () => {
+      if (settled || checking) return;
+      const outputCounter = outputSubscription.getCount();
+      if (outputCounter === lastCheckedCounter) return; // No new notifications
+
+      checking = true;
+      lastCheckedCounter = outputCounter;
+
+      let currentLineCount: number | null;
+      let currentLines: string[] | null;
+      try {
+        currentLineCount = await readBufferLineCount(sessionId);
+        if (currentLineCount === null) {
+          currentLines = null;
+        } else if (currentLineCount <= initialLineCount) {
+          currentLines = [];
+        } else {
+          currentLines = await readBufferRange(sessionId, initialLineCount, currentLineCount - initialLineCount);
+        }
+      } catch {
+        if (!settled) done('lost');
+        checking = false;
+        return;
+      }
+
+      if (settled) { checking = false; return; }
+
+      if (currentLines === null) {
+        done('lost');
+        checking = false;
+        return;
+      }
+
+      const delta = (currentLineCount ?? initialLineCount) - initialLineCount;
+
+      // Check explicit pattern match on new lines
+      if (patternRe && delta > 0) {
+        if (currentLines.some(line => patternRe!.test(line))) {
+          done('pattern');
+          checking = false;
+          return;
+        }
+      }
+
+      // Reset stability timer on each new output (adaptive: grows with output bursts)
+      if (delta > 0) {
+        outputBursts++;
+        if (stableTimer) clearTimeout(stableTimer);
+        // Cancel prompt grace from a PREVIOUS iteration if new output arrived
+        if (promptGraceTimer) {
+          clearTimeout(promptGraceTimer);
+          promptGraceTimer = null;
+        }
+        const adaptiveMs = Math.min(baseStableMs + outputBursts * 200, maxStableMs);
+        stableTimer = setTimeout(() => done('stable'), adaptiveMs);
+
+        // Check shell prompt pattern AFTER stability reset — grace timer survives until next poll
+        if (!promptGraceTimer) {
+          const tail = currentLines.slice(-3).join('\n');
+          if (COMPLETION_PROMPT_RE.test(tail)) {
+            promptGraceTimer = setTimeout(() => {
+              if (!settled) done('prompt');
+            }, PROMPT_GRACE_MS);
+          }
+        }
+      }
+
+      checking = false;
+    }, POLL_INTERVAL_MS);
+  });
+
+  if (result === 'aborted') {
+    return { success: false, output: '', error: 'Generation was stopped.' };
+  }
+
+  const finalSnapshot = await readBufferStats(sessionId, TERMINAL_BUFFER_TAIL_FALLBACK_LINES);
+  if (finalSnapshot === null || result === 'lost') {
+    return { success: false, output: '', error: 'Session became unavailable during wait.' };
+  }
+
+  const finalLineCount = finalSnapshot.totalLines;
+
+  // Handle buffer shrink (e.g. terminal clear/reset)
+  if (finalLineCount < initialLineCount) {
+    const { text, truncated } = truncateOutput(finalSnapshot.lines.join('\n'));
+    return { success: true, output: `⚠ Buffer was cleared or reset during command execution. Showing current buffer content:\n${text}`, truncated };
+  }
+
+  let newLines = finalLineCount > initialLineCount
+    ? await readBufferRange(sessionId, initialLineCount, finalLineCount - initialLineCount)
+    : [];
+
+  if (newLines === null) {
+    return { success: false, output: '', error: 'Session became unavailable during wait.' };
+  }
+
+  // Strip trailing prompt line when completion was via prompt detection
+  if (result === 'prompt' && newLines.length > 0) {
+    const lastLine = newLines[newLines.length - 1];
+    if (COMPLETION_PROMPT_RE.test(lastLine)) {
+      newLines = newLines.slice(0, -1);
+    }
+  }
+
+  if (newLines.length === 0) {
+    // Fallback: provide buffer tail so the AI always gets useful context
+    if (result !== 'timeout') {
+      const tail = finalSnapshot.lines.slice(-EMPTY_OUTPUT_TAIL_LINES);
+      if (tail.length > 0) {
+        const { text, truncated } = truncateOutput(tail.join('\n'));
+        return { success: true, output: `No new terminal output detected. Here are the last ${tail.length} lines of the terminal:\n${text}`, truncated };
+      }
+    }
+    const msg = result === 'timeout'
+      ? `No new output after ${timeoutSecs}s. The command may be waiting for input or still running.`
+      : 'No new output detected.';
+    return { success: true, output: msg };
+  }
+
+  console.debug(`[AI:ToolExec] captured ${newLines.length} new lines (reason=${result})`);
+  const { text, truncated } = truncateOutput(newLines.join('\n'));
+  return { success: true, output: text, truncated };
+}
+
+/**
+ * Wait for new output in a terminal session using event-driven notifications.
+ * Returns the delta (new lines) once output stabilizes, a pattern matches, or timeout is reached.
+ * Works for both SSH (remote) and local terminals via the unified notifyTerminalOutput hook.
+ */
+async function execAwaitTerminalOutput(
+  args: Record<string, unknown>,
+  startTime: number,
+  toolCallId: string,
+  abortSignal?: AbortSignal,
+): Promise<AiToolResult> {
+  const toolName = 'await_terminal_output';
+  const sessionId = args.session_id as string;
+  if (!sessionId) {
+    return { toolCallId, toolName, success: false, output: '', error: 'Missing required argument: session_id. Use list_sessions to find session IDs.', durationMs: Date.now() - startTime };
+  }
+
+  const timeoutSecs = clamp(Number(args.timeout_secs) || 15, 1, 120);
+  const stableSecs = clamp(Number(args.stable_secs) || 2, 0.5, 10);
+  const patternStr = typeof args.pattern === 'string' ? args.pattern.trim() : '';
+
+  let patternRe: RegExp | null = null;
+  if (patternStr) {
+    if (patternStr.length > MAX_PATTERN_LENGTH) {
+      return { toolCallId, toolName, success: false, output: '', error: `Pattern too long (max ${MAX_PATTERN_LENGTH} characters)`, durationMs: Date.now() - startTime };
+    }
+    if (hasPotentiallyCatastrophicRegex(patternStr)) {
+      return { toolCallId, toolName, success: false, output: '', error: 'Pattern rejected: potentially catastrophic regular expression', durationMs: Date.now() - startTime };
+    }
+    try {
+      patternRe = new RegExp(patternStr, 'i');
+    } catch {
+      return { toolCallId, toolName, success: false, output: '', error: `Invalid regex pattern: ${patternStr}`, durationMs: Date.now() - startTime };
+    }
+  }
+
+  const waitResult = await waitForTerminalOutput(sessionId, timeoutSecs, stableSecs, patternRe, startTime, undefined, abortSignal);
+  return {
+    toolCallId,
+    toolName,
+    success: waitResult.success,
+    output: waitResult.output,
+    error: waitResult.error,
+    truncated: waitResult.truncated,
+    durationMs: Date.now() - startTime,
+  };
+}
+
+type BufferSnapshot = {
+  totalLines: number;
+  lines: string[];
+};
+
+async function readBufferStats(sessionId: string, tailLines: number): Promise<BufferSnapshot | null> {
+  try {
+    const stats = await api.getBufferStats(sessionId);
+    const totalLines = Math.max(0, stats.current_lines);
+    const tailCount = Math.min(totalLines, Math.max(0, tailLines));
+    const lines = tailCount > 0
+      ? (await api.getScrollBuffer(sessionId, Math.max(0, totalLines - tailCount), tailCount)).map(line => line.text)
+      : [];
+    return { totalLines, lines };
+  } catch {
+    // fallback
+  }
+
+  const paneId = findPaneBySessionId(sessionId);
+  if (!paneId) {
+    return null;
+  }
+
+  const buffer = getTerminalBuffer(paneId);
+  if (buffer === null) {
+    return null;
+  }
+
+  const allLines = buffer.split('\n');
+  return {
+    totalLines: allLines.length,
+    lines: tailLines > 0 ? allLines.slice(-tailLines) : [],
+  };
+}
+
+async function readBufferTail(sessionId: string, maxLines: number): Promise<BufferSnapshot | null> {
+  return readBufferStats(sessionId, maxLines);
+}
+
+async function readBufferLineCount(sessionId: string): Promise<number | null> {
+  const snapshot = await readBufferStats(sessionId, 0);
+  return snapshot?.totalLines ?? null;
+}
+
+async function readBufferRange(sessionId: string, startLine: number, count: number): Promise<string[] | null> {
+  if (count <= 0) {
+    return [];
+  }
+
+  try {
+    const lines = await api.getScrollBuffer(sessionId, startLine, count);
+    return lines.map(line => line.text);
+  } catch {
+    // fallback
+  }
+
+  const paneId = findPaneBySessionId(sessionId);
+  if (!paneId) {
+    return null;
+  }
+
+  const buffer = getTerminalBuffer(paneId);
+  if (buffer === null) {
+    return null;
+  }
+
+  return buffer.split('\n').slice(startLine, startLine + count);
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// Meta Tool Executors (error recovery, batch operations)
+// ═══════════════════════════════════════════════════════════════════════════
+
+/** Map control sequence names to actual bytes */
+const CONTROL_SEQUENCES: Record<string, string> = {
+  'ctrl-c': '\x03',
+  'ctrl-d': '\x04',
+  'ctrl-z': '\x1a',
+  'ctrl-l': '\x0c',
+  'ctrl-\\': '\x1c',
+};
+
+const CONTROL_LABELS: Record<string, string> = {
+  'ctrl-c': 'SIGINT (cancel)',
+  'ctrl-d': 'EOF',
+  'ctrl-z': 'SIGTSTP (suspend)',
+  'ctrl-l': 'Clear screen',
+  'ctrl-\\': 'SIGQUIT',
+};
+
+async function execSendControlSequence(
+  args: Record<string, unknown>,
+  startTime: number,
+  toolCallId: string,
+  abortSignal?: AbortSignal,
+): Promise<AiToolResult> {
+  const toolName = 'send_control_sequence';
+  const sessionId = args.session_id as string;
+  const rawSequence = typeof args.sequence === 'string' ? args.sequence.toLowerCase() : '';
+
+  if (!sessionId) {
+    return { toolCallId, toolName, success: false, output: '', error: 'Missing required argument: session_id.', durationMs: Date.now() - startTime };
+  }
+  if (!rawSequence || !CONTROL_SEQUENCES[rawSequence]) {
+    return { toolCallId, toolName, success: false, output: '', error: `Invalid sequence. Must be one of: ${Object.keys(CONTROL_SEQUENCES).join(', ')}`, durationMs: Date.now() - startTime };
+  }
+
+  const paneId = findPaneBySessionId(sessionId);
+  if (!paneId) {
+    return { toolCallId, toolName, success: false, output: '', error: `Open terminal session not found: ${sessionId}`, durationMs: Date.now() - startTime };
+  }
+
+  const preSnapshotLineCount = await readBufferLineCount(sessionId);
+  const outputSubscription = createTerminalOutputSubscription(sessionId);
+  let waitResult: WaitResult;
+  try {
+    const sent = writeToTerminal(paneId, CONTROL_SEQUENCES[rawSequence]);
+    if (!sent) {
+      return { toolCallId, toolName, success: false, output: '', error: `Terminal session is not writable: ${sessionId}`, durationMs: Date.now() - startTime };
+    }
+
+    // Wait briefly for terminal response
+    waitResult = await waitForTerminalOutput(sessionId, 3, 1, null, startTime, preSnapshotLineCount, abortSignal, outputSubscription);
+  } finally {
+    outputSubscription.unsubscribe();
+  }
+
+  const label = CONTROL_LABELS[rawSequence] || rawSequence;
+  if (waitResult.error === 'Generation was stopped.') {
+    return {
+      toolCallId,
+      toolName,
+      success: false,
+      output: `Sent ${label} to session ${sessionId} before generation stopped.`,
+      error: waitResult.error,
+      durationMs: Date.now() - startTime,
+    };
+  }
+
+  const output = waitResult.output
+    ? `Sent ${label} to session ${sessionId}.\n\nTerminal response:\n${waitResult.output}`
+    : `Sent ${label} to session ${sessionId}. No immediate terminal response.`;
+
+  return {
+    toolCallId,
+    toolName,
+    success: true,
+    output,
+    truncated: waitResult.truncated,
+    durationMs: Date.now() - startTime,
+  };
+}
+
+const MAX_BATCH_COMMANDS = 10;
+
+async function execBatchExec(
+  args: Record<string, unknown>,
+  startTime: number,
+  toolCallId: string,
+  abortSignal?: AbortSignal,
+): Promise<AiToolResult> {
+  const toolName = 'batch_exec';
+  const sessionId = args.session_id as string;
+  const commands = args.commands as string[] | undefined;
+
+  if (!sessionId) {
+    return { toolCallId, toolName, success: false, output: '', error: 'Missing required argument: session_id.', durationMs: Date.now() - startTime };
+  }
+  if (!Array.isArray(commands) || commands.length === 0) {
+    return { toolCallId, toolName, success: false, output: '', error: 'Missing required argument: commands (non-empty array).', durationMs: Date.now() - startTime };
+  }
+  if (commands.length > MAX_BATCH_COMMANDS) {
+    return { toolCallId, toolName, success: false, output: '', error: `Too many commands (max ${MAX_BATCH_COMMANDS}).`, durationMs: Date.now() - startTime };
+  }
+
+  const paneId = findPaneBySessionId(sessionId);
+  if (!paneId) {
+    return { toolCallId, toolName, success: false, output: '', error: `Open terminal session not found: ${sessionId}`, durationMs: Date.now() - startTime };
+  }
+
+  const results: string[] = [];
+
+  try {
+    for (let i = 0; i < commands.length; i++) {
+      throwIfAborted(abortSignal);
+
+      const cmd = typeof commands[i] === 'string' ? commands[i].trim() : '';
+      if (!cmd) {
+        results.push(`[${i + 1}] (empty command — skipped)`);
+        continue;
+      }
+
+      // Pre-command snapshot: capture buffer line count BEFORE sending the command
+      const preSnapshotLineCount = await readBufferLineCount(sessionId);
+
+      const outputSubscription = createTerminalOutputSubscription(sessionId);
+      try {
+        const sent = writeToTerminal(paneId, `${cmd}\r`);
+        if (!sent) {
+          results.push(`[${i + 1}] $ ${cmd}\n❌ Terminal is not writable.`);
+          break;
+        }
+
+        const waitResult = await waitForTerminalOutput(
+          sessionId,
+          AUTO_AWAIT_TIMEOUT_SECS,
+          AUTO_AWAIT_STABLE_SECS,
+          null,
+          startTime,
+          preSnapshotLineCount,
+          abortSignal,
+          outputSubscription,
+        );
+
+        if (!waitResult.success) {
+          results.push(`[${i + 1}] $ ${cmd}\n❌ ${waitResult.error || 'Failed to read output.'}`);
+          if (waitResult.error === 'Generation was stopped.') {
+            break;
+          }
+        } else {
+          results.push(`[${i + 1}] $ ${cmd}\n${waitResult.output}`);
+        }
+      } finally {
+        outputSubscription.unsubscribe();
+      }
+    }
+  } catch (e) {
+    if (!(e instanceof Error && e.name === 'AbortError')) {
+      throw e;
+    }
+  }
+
+  const combinedOutput = results.join('\n\n');
+  const { text, truncated } = truncateOutput(combinedOutput);
+
+  return {
+    toolCallId,
+    toolName,
+    success: !abortSignal?.aborted,
+    output: text,
+    error: abortSignal?.aborted ? 'Generation was stopped.' : undefined,
+    truncated,
+    durationMs: Date.now() - startTime,
+  };
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// TUI Interaction Executors (Experimental)
+// ═══════════════════════════════════════════════════════════════════════════
+
+/** Special key name → terminal escape sequence mapping */
+const KEY_SEQUENCES: Record<string, string> = {
+  'enter': '\r',
+  'escape': '\x1b',
+  'tab': '\t',
+  'backspace': '\x7f',
+  'delete': '\x1b[3~',
+  'up': '\x1b[A',
+  'down': '\x1b[B',
+  'right': '\x1b[C',
+  'left': '\x1b[D',
+  'home': '\x1b[H',
+  'end': '\x1b[F',
+  'pageup': '\x1b[5~',
+  'pagedown': '\x1b[6~',
+  'insert': '\x1b[2~',
+  'space': ' ',
+  'f1': '\x1bOP',
+  'f2': '\x1bOQ',
+  'f3': '\x1bOR',
+  'f4': '\x1bOS',
+  'f5': '\x1b[15~',
+  'f6': '\x1b[17~',
+  'f7': '\x1b[18~',
+  'f8': '\x1b[19~',
+  'f9': '\x1b[20~',
+  'f10': '\x1b[21~',
+  'f11': '\x1b[23~',
+  'f12': '\x1b[24~',
+};
+
+const KEY_ALIASES: Record<string, string> = {
+  'esc': 'escape',
+  'return': 'enter',
+  'spacebar': 'space',
+  'pgup': 'pageup',
+  'page-up': 'pageup',
+  'pgdn': 'pagedown',
+  'page-down': 'pagedown',
+  'del': 'delete',
+  'ins': 'insert',
+  'arrowup': 'up',
+  'arrowdown': 'down',
+  'arrowleft': 'left',
+  'arrowright': 'right',
+  'cmd': 'meta',
+  'command': 'meta',
+  'super': 'meta',
+  'option': 'alt',
+  'opt': 'alt',
+  'control': 'ctrl',
+  'ctl': 'ctrl',
+};
+
+const MODIFIER_NAMES = new Set(['ctrl', 'alt', 'shift', 'meta']);
+
+const MODIFIER_CURSOR_FINALS: Record<string, string> = {
+  'up': 'A',
+  'down': 'B',
+  'right': 'C',
+  'left': 'D',
+  'home': 'H',
+  'end': 'F',
+  'f1': 'P',
+  'f2': 'Q',
+  'f3': 'R',
+  'f4': 'S',
+};
+
+const MODIFIER_TILDE_CODES: Record<string, number> = {
+  'insert': 2,
+  'delete': 3,
+  'pageup': 5,
+  'pagedown': 6,
+  'f5': 15,
+  'f6': 17,
+  'f7': 18,
+  'f8': 19,
+  'f9': 20,
+  'f10': 21,
+  'f11': 23,
+  'f12': 24,
+};
+
+const PRINTABLE_KEY_RE = /^[\x20-\x7E\u0080-\uFFFF]+$/;
+
+type TerminalKeyModifiers = {
+  ctrl: boolean;
+  alt: boolean;
+  shift: boolean;
+  meta: boolean;
+};
+
+type EncodedTerminalKey = {
+  sequence: string;
+  summary: string;
+};
+
+function normalizeKeyToken(token: string): string {
+  const normalized = token.trim().toLowerCase().replace(/\s+/g, '');
+  return KEY_ALIASES[normalized] ?? normalized;
+}
+
+function controlCharForKey(key: string): string | null {
+  if (key.length === 1) {
+    const lower = key.toLowerCase();
+    if (lower >= 'a' && lower <= 'z') {
+      return String.fromCharCode(lower.charCodeAt(0) - 96);
+    }
+    switch (lower) {
+      case '@':
+      case '2':
+        return '\x00';
+      case '[':
+      case '3':
+        return '\x1b';
+      case '\\':
+      case '4':
+        return '\x1c';
+      case ']':
+      case '5':
+        return '\x1d';
+      case '^':
+      case '6':
+        return '\x1e';
+      case '_':
+      case '7':
+      case '/':
+        return '\x1f';
+      case '?':
+      case '8':
+        return '\x7f';
+      default:
+        return null;
+    }
+  }
+
+  if (key === 'space') {
+    return '\x00';
+  }
+
+  return null;
+}
+
+function getModifierParam(modifiers: TerminalKeyModifiers): number {
+  const metaAsAlt = modifiers.alt || modifiers.meta;
+  return 1 + (modifiers.shift ? 1 : 0) + (metaAsAlt ? 2 : 0) + (modifiers.ctrl ? 4 : 0);
+}
+
+function encodeModifiedSpecialKey(keyName: string, modifiers: TerminalKeyModifiers): string | null {
+  const modifierParam = getModifierParam(modifiers);
+  if (modifierParam <= 1) {
+    return KEY_SEQUENCES[keyName] ?? null;
+  }
+
+  if (keyName === 'tab') {
+    return modifierParam === 2 ? '\x1b[Z' : null;
+  }
+
+  if (MODIFIER_CURSOR_FINALS[keyName]) {
+    return `\x1b[1;${modifierParam}${MODIFIER_CURSOR_FINALS[keyName]}`;
+  }
+
+  if (MODIFIER_TILDE_CODES[keyName] !== undefined) {
+    return `\x1b[${MODIFIER_TILDE_CODES[keyName]};${modifierParam}~`;
+  }
+
+  if (keyName === 'enter' || keyName === 'escape' || keyName === 'backspace' || keyName === 'space') {
+    let sequence = keyName === 'space' ? ' ' : KEY_SEQUENCES[keyName];
+    if (modifiers.ctrl) {
+      sequence = controlCharForKey(keyName) ?? sequence;
+    }
+    if (modifiers.alt || modifiers.meta) {
+      sequence = `\x1b${sequence}`;
+    }
+    return sequence;
+  }
+
+  return null;
+}
+
+function encodeModifiedPrintableKey(rawKey: string, normalizedKey: string, modifiers: TerminalKeyModifiers): string | null {
+  let key = normalizedKey === 'space'
+    ? ' '
+    : (/^[a-z]$/i.test(normalizedKey) ? normalizedKey.toLowerCase() : rawKey);
+
+  if (key.length !== 1 && normalizedKey !== 'space') {
+    return null;
+  }
+
+  if (modifiers.shift && /^[a-z]$/i.test(key)) {
+    key = key.toUpperCase();
+  }
+
+  let sequence = key;
+  if (modifiers.ctrl) {
+    sequence = controlCharForKey(normalizedKey === 'space' ? 'space' : key) ?? '';
+    if (!sequence) {
+      return null;
+    }
+  }
+
+  if (modifiers.alt || modifiers.meta) {
+    sequence = `\x1b${sequence}`;
+  }
+
+  return sequence;
+}
+
+function encodeTerminalKey(raw: string): EncodedTerminalKey | { error: string } {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return { error: 'Key entries must be non-empty strings.' };
+  }
+
+  const parts = trimmed === '+' ? [trimmed] : trimmed.split(/\s*\+\s*/);
+  if (parts.length === 1) {
+    const normalized = normalizeKeyToken(trimmed);
+    const sequence = KEY_SEQUENCES[normalized];
+    if (sequence !== undefined) {
+      return { sequence, summary: `[${trimmed}]` };
+    }
+    if (!PRINTABLE_KEY_RE.test(trimmed)) {
+      return { error: 'contains control characters. Use named keys (e.g. "Escape", "Enter") instead.' };
+    }
+    return {
+      sequence: trimmed,
+      summary: trimmed.length <= 10 ? `"${trimmed}"` : `"${trimmed.slice(0, 10)}…"`,
+    };
+  }
+
+  const modifiers: TerminalKeyModifiers = { ctrl: false, alt: false, shift: false, meta: false };
+  let baseRaw: string | null = null;
+  let baseNormalized: string | null = null;
+
+  for (const part of parts) {
+    const normalized = normalizeKeyToken(part);
+    if (!normalized) {
+      return { error: 'contains an empty chord segment.' };
+    }
+    if (MODIFIER_NAMES.has(normalized)) {
+      modifiers[normalized as keyof TerminalKeyModifiers] = true;
+      continue;
+    }
+    if (baseRaw !== null) {
+      return { error: 'must contain exactly one non-modifier key.' };
+    }
+    baseRaw = part.trim();
+    baseNormalized = normalized;
+  }
+
+  if (!baseRaw || !baseNormalized) {
+    return { error: 'must include a non-modifier key (for example "Ctrl+C").' };
+  }
+
+  const specialSequence = encodeModifiedSpecialKey(baseNormalized, modifiers);
+  if (specialSequence !== null) {
+    return { sequence: specialSequence, summary: `[${trimmed}]` };
+  }
+
+  const printableSequence = encodeModifiedPrintableKey(baseRaw, baseNormalized, modifiers);
+  if (printableSequence !== null) {
+    return { sequence: printableSequence, summary: `[${trimmed}]` };
+  }
+
+  return {
+    error: `combo "${trimmed}" is not supported. Use terminal-style shortcuts like Ctrl+C, Alt+X, Shift+Tab, or Ctrl+Shift+Arrow.`,
+  };
+}
+
+/** SGR mouse button codes */
+const MOUSE_BUTTONS: Record<string, number> = {
+  'left': 0,
+  'middle': 1,
+  'right': 2,
+};
+const MOUSE_SCROLL_UP = 64;
+const MOUSE_SCROLL_DOWN = 65;
+
+/** Max keys in single send_keys call to prevent accidental spam */
+const MAX_KEYS = 50;
+/** Max scroll events per send_mouse call (prevents infinite scrolling) */
+const MAX_SCROLL_COUNT = 20;
+/** Wait up to 1s for terminal output to stabilize after keystrokes */
+const SEND_KEYS_STABLE_SECS = 1;
+/** Total timeout for waiting on keystroke response (3s for slow remote) */
+const SEND_KEYS_TIMEOUT_SECS = 3;
+
+function execReadScreen(
+  args: Record<string, unknown>,
+  startTime: number,
+  toolCallId: string,
+): AiToolResult {
+  const toolName = 'read_screen';
+  const sessionId = args.session_id as string;
+
+  if (!sessionId) {
+    return { toolCallId, toolName, success: false, output: '', error: 'Missing required argument: session_id.', durationMs: Date.now() - startTime };
+  }
+
+  const paneId = findPaneBySessionId(sessionId);
+  if (!paneId) {
+    return { toolCallId, toolName, success: false, output: '', error: `Open terminal session not found: ${sessionId}`, durationMs: Date.now() - startTime };
+  }
+
+  const snapshot = readScreen(paneId);
+  if (!snapshot) {
+    return { toolCallId, toolName, success: false, output: '', error: 'Screen reader not available for this terminal.', durationMs: Date.now() - startTime };
+  }
+
+  // Format output with metadata header + numbered lines
+  const bufferMode = snapshot.isAlternateBuffer ? 'alternate buffer (TUI mode)' : 'normal buffer';
+  const header = `[Screen ${snapshot.cols}×${snapshot.rows} | Cursor: (${snapshot.cursorX},${snapshot.cursorY}) | ${bufferMode}]`;
+  const separator = '─'.repeat(Math.min(snapshot.cols, 80));
+  const lineWidth = String(snapshot.rows).length;
+  const numberedLines = snapshot.lines.map((line: string, i: number) => {
+    const num = String(i + 1).padStart(lineWidth);
+    return `${num}│${line}`;
+  });
+
+  const output = `${header}\n${separator}\n${numberedLines.join('\n')}`;
+  const { text, truncated } = truncateOutput(output);
+
+  return {
+    toolCallId,
+    toolName,
+    success: true,
+    output: text,
+    truncated,
+    durationMs: Date.now() - startTime,
+  };
+}
+
+async function execSendKeys(
+  args: Record<string, unknown>,
+  startTime: number,
+  toolCallId: string,
+  abortSignal?: AbortSignal,
+): Promise<AiToolResult> {
+  const toolName = 'send_keys';
+  const sessionId = args.session_id as string;
+  const keys = args.keys as string[] | undefined;
+  if (args.delay_ms !== undefined && typeof args.delay_ms !== 'number') {
+    return { toolCallId, toolName, success: false, output: '', error: 'delay_ms must be a number (10-1000 milliseconds).', durationMs: Date.now() - startTime };
+  }
+  const delayMs = Math.max(10, Math.min(1000, typeof args.delay_ms === 'number' ? args.delay_ms : 50));
+
+  if (!sessionId) {
+    return { toolCallId, toolName, success: false, output: '', error: 'Missing required argument: session_id.', durationMs: Date.now() - startTime };
+  }
+  if (!Array.isArray(keys) || keys.length === 0) {
+    return { toolCallId, toolName, success: false, output: '', error: 'Missing required argument: keys (non-empty array).', durationMs: Date.now() - startTime };
+  }
+  if (keys.length > MAX_KEYS) {
+    return { toolCallId, toolName, success: false, output: '', error: `Too many keys (max ${MAX_KEYS}).`, durationMs: Date.now() - startTime };
+  }
+
+  const paneId = findPaneBySessionId(sessionId);
+  if (!paneId) {
+    return { toolCallId, toolName, success: false, output: '', error: `Open terminal session not found: ${sessionId}`, durationMs: Date.now() - startTime };
+  }
+
+  // Validate all keys are non-empty strings before sending
+  for (let i = 0; i < keys.length; i++) {
+    if (typeof keys[i] !== 'string' || keys[i] === '') {
+      return { toolCallId, toolName, success: false, output: '', error: `keys[${i}] must be a non-empty string.`, durationMs: Date.now() - startTime };
+    }
+  }
+
+  const sentSummary: string[] = [];
+  const preSnapshotLineCount = await readBufferLineCount(sessionId);
+  const outputSubscription = createTerminalOutputSubscription(sessionId);
+
+  try {
+    try {
+      for (let i = 0; i < keys.length; i++) {
+        throwIfAborted(abortSignal);
+
+        const raw = keys[i];
+        const encoded = encodeTerminalKey(raw);
+        if ('error' in encoded) {
+          const detail = encoded.error.startsWith('combo ') ? encoded.error : `keys[${i}] ${encoded.error}`;
+          return { toolCallId, toolName, success: false, output: sentSummary.join(', '), error: detail, durationMs: Date.now() - startTime };
+        }
+
+        const sent = writeToTerminal(paneId, encoded.sequence);
+        if (!sent) {
+          return { toolCallId, toolName, success: false, output: sentSummary.join(', '), error: `Terminal not writable at key ${i + 1}.`, durationMs: Date.now() - startTime };
+        }
+        sentSummary.push(encoded.summary);
+
+        if (i < keys.length - 1) {
+          await waitWithAbort(delayMs, abortSignal);
+        }
+      }
+    } catch (e) {
+      if (!(e instanceof Error && e.name === 'AbortError')) {
+        throw e;
+      }
+    }
+
+    // Wait briefly for terminal to process keystrokes
+    if (abortSignal?.aborted) {
+      return {
+        toolCallId,
+        toolName,
+        success: false,
+        output: `Sent ${sentSummary.length} key(s) before generation stopped: ${sentSummary.join(', ')}`,
+        error: 'Generation was stopped.',
+        durationMs: Date.now() - startTime,
+      };
+    }
+
+    const waitResult = await waitForTerminalOutput(
+      sessionId,
+      SEND_KEYS_TIMEOUT_SECS,
+      SEND_KEYS_STABLE_SECS,
+      null,
+      startTime,
+      preSnapshotLineCount,
+      abortSignal,
+      outputSubscription,
+    );
+
+    if (waitResult.error === 'Generation was stopped.') {
+      return {
+        toolCallId,
+        toolName,
+        success: false,
+        output: `Sent ${keys.length} key(s) before generation stopped: ${sentSummary.join(', ')}`,
+        error: waitResult.error,
+        durationMs: Date.now() - startTime,
+      };
+    }
+
+    const summary = `Sent ${keys.length} key(s): ${sentSummary.join(', ')}`;
+    const output = waitResult.output
+      ? `${summary}\n\nTerminal response:\n${waitResult.output}`
+      : `${summary}\n\nNo immediate terminal response.`;
+
+    const { text, truncated } = truncateOutput(output);
+
+    return {
+      toolCallId,
+      toolName,
+      success: true,
+      output: text,
+      truncated: truncated || waitResult.truncated,
+      durationMs: Date.now() - startTime,
+    };
+  } finally {
+    outputSubscription.unsubscribe();
+  }
+}
+
+async function execSendMouse(
+  args: Record<string, unknown>,
+  startTime: number,
+  toolCallId: string,
+  abortSignal?: AbortSignal,
+): Promise<AiToolResult> {
+  const toolName = 'send_mouse';
+  const sessionId = args.session_id as string;
+  const action = typeof args.action === 'string' ? args.action.toLowerCase() : '';
+  const x = typeof args.x === 'number' ? Math.floor(args.x) : 0;
+  const y = typeof args.y === 'number' ? Math.floor(args.y) : 0;
+  const button = typeof args.button === 'string' ? args.button.toLowerCase() : 'left';
+  const direction = typeof args.direction === 'string' ? args.direction.toLowerCase() : 'down';
+  const count = Math.max(1, Math.min(MAX_SCROLL_COUNT, typeof args.count === 'number' ? Math.floor(args.count) : 1));
+
+  if (!sessionId) {
+    return { toolCallId, toolName, success: false, output: '', error: 'Missing required argument: session_id.', durationMs: Date.now() - startTime };
+  }
+  if (action !== 'click' && action !== 'scroll') {
+    return { toolCallId, toolName, success: false, output: '', error: 'Invalid action. Must be "click" or "scroll".', durationMs: Date.now() - startTime };
+  }
+  if (x < 1 || y < 1) {
+    return { toolCallId, toolName, success: false, output: '', error: 'Coordinates must be >= 1 (1-based).', durationMs: Date.now() - startTime };
+  }
+
+  const paneId = findPaneBySessionId(sessionId);
+  if (!paneId) {
+    return { toolCallId, toolName, success: false, output: '', error: `Open terminal session not found: ${sessionId}`, durationMs: Date.now() - startTime };
+  }
+
+  // Validate coordinates are within terminal bounds
+  const snapshot = readScreen(paneId);
+  if (snapshot && (x > snapshot.cols || y > snapshot.rows)) {
+    return { toolCallId, toolName, success: false, output: '', error: `Coordinates out of bounds. Terminal is ${snapshot.cols}×${snapshot.rows}, got (${x},${y}).`, durationMs: Date.now() - startTime };
+  }
+
+  const preSnapshotLineCount = await readBufferLineCount(sessionId);
+  const outputSubscription = createTerminalOutputSubscription(sessionId);
+  let summary: string;
+
+  try {
+    if (action === 'click') {
+      const btnCode = MOUSE_BUTTONS[button];
+      if (btnCode === undefined) {
+        return { toolCallId, toolName, success: false, output: '', error: `Invalid button: "${button}". Must be "left", "right", or "middle".`, durationMs: Date.now() - startTime };
+      }
+
+      // SGR mouse protocol: press = \x1b[<btn;x;yM, release = \x1b[<btn;x;ym
+      const press = `\x1b[<${btnCode};${x};${y}M`;
+      const release = `\x1b[<${btnCode};${x};${y}m`;
+
+      const sent = writeToTerminal(paneId, press + release);
+      if (!sent) {
+        return { toolCallId, toolName, success: false, output: '', error: `Terminal not writable: ${sessionId}`, durationMs: Date.now() - startTime };
+      }
+      summary = `Clicked ${button} button at (${x},${y})`;
+    } else {
+      // scroll — button param is not used
+      if (direction !== 'up' && direction !== 'down') {
+        return { toolCallId, toolName, success: false, output: '', error: 'Invalid direction. Must be "up" or "down".', durationMs: Date.now() - startTime };
+      }
+      const scrollCode = direction === 'up' ? MOUSE_SCROLL_UP : MOUSE_SCROLL_DOWN;
+      let scrollData = '';
+      for (let i = 0; i < count; i++) {
+        // SGR scroll: press event only (no release for scroll)
+        scrollData += `\x1b[<${scrollCode};${x};${y}M`;
+      }
+
+      const sent = writeToTerminal(paneId, scrollData);
+      if (!sent) {
+        return { toolCallId, toolName, success: false, output: '', error: `Terminal not writable: ${sessionId}`, durationMs: Date.now() - startTime };
+      }
+      summary = `Scrolled ${direction} ${count} step(s) at (${x},${y})`;
+    }
+
+    // Brief wait for TUI to react
+    const waitResult = await waitForTerminalOutput(sessionId, 2, 0.5, null, startTime, preSnapshotLineCount, abortSignal, outputSubscription);
+
+    if (waitResult.error === 'Generation was stopped.') {
+      return {
+        toolCallId,
+        toolName,
+        success: false,
+        output: `${summary} before generation stopped.`,
+        error: waitResult.error,
+        durationMs: Date.now() - startTime,
+      };
+    }
+
+    const output = waitResult.output
+      ? `${summary}\n\nTerminal response:\n${waitResult.output}`
+      : `${summary}\n\nNo immediate terminal response.`;
+
+    const { text, truncated } = truncateOutput(output);
+
+    return {
+      toolCallId,
+      toolName,
+      success: true,
+      output: text,
+      truncated: truncated || waitResult.truncated,
+      durationMs: Date.now() - startTime,
+    };
+  } finally {
+    outputSubscription.unsubscribe();
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// Node-ID Tool Executors (new tools that require resolved node)
+// ═══════════════════════════════════════════════════════════════════════════
+
+async function execListPortForwards(
+  _args: Record<string, unknown>,
+  resolved: ResolvedNode,
+  startTime: number,
+  toolCallId: string,
+): Promise<AiToolResult> {
+  const nodes = useSessionTreeStore.getState().nodes;
+  const node = nodes.find(n => n.id === resolved.nodeId);
+  if (!node) {
+    return { toolCallId, toolName: 'list_port_forwards', success: false, output: '', error: 'Node no longer available', durationMs: Date.now() - startTime };
+  }
+  const terminalId = node.runtime.terminalIds?.[0];
+  if (!terminalId) {
+    return { toolCallId, toolName: 'list_port_forwards', success: false, output: '', error: 'No terminal sessions on this node', durationMs: Date.now() - startTime };
+  }
+
+  try {
+    const forwards = await api.listPortForwards(terminalId);
+    if (forwards.length === 0) {
+      return { toolCallId, toolName: 'list_port_forwards', success: true, output: 'No port forwards configured.', durationMs: Date.now() - startTime };
+    }
+
+    const lines = forwards.map(f =>
+      `- [${f.status}] id=${f.id} ${f.forward_type}: ${f.bind_address}:${f.bind_port} → ${f.target_host}:${f.target_port}${f.description ? ' (' + f.description + ')' : ''}`
+    );
+    return { toolCallId, toolName: 'list_port_forwards', success: true, output: lines.join('\n'), durationMs: Date.now() - startTime };
+  } catch (e) {
+    return { toolCallId, toolName: 'list_port_forwards', success: false, output: '', error: e instanceof Error ? e.message : 'Failed to list port forwards', durationMs: Date.now() - startTime };
+  }
+}
+
+async function execGetDetectedPorts(
+  _args: Record<string, unknown>,
+  resolved: ResolvedNode,
+  startTime: number,
+  toolCallId: string,
+): Promise<AiToolResult> {
+  const nodes = useSessionTreeStore.getState().nodes;
+  const node = nodes.find(n => n.id === resolved.nodeId);
+  if (!node) {
+    return { toolCallId, toolName: 'get_detected_ports', success: false, output: '', error: 'Node no longer available', durationMs: Date.now() - startTime };
+  }
+  const connectionId = node.runtime.connectionId;
+  if (!connectionId) {
+    return { toolCallId, toolName: 'get_detected_ports', success: false, output: '', error: 'No active connection for this node', durationMs: Date.now() - startTime };
+  }
+
+  try {
+    const ports = await api.getDetectedPorts(connectionId);
+    if (ports.length === 0) {
+      return { toolCallId, toolName: 'get_detected_ports', success: true, output: 'No listening ports detected.', durationMs: Date.now() - startTime };
+    }
+
+    const lines = ports.map(p =>
+      `- port=${p.port} bind=${p.bind_addr}${p.process_name ? ' process=' + p.process_name : ''}${p.pid ? ' pid=' + p.pid : ''}`
+    );
+    return { toolCallId, toolName: 'get_detected_ports', success: true, output: lines.join('\n'), durationMs: Date.now() - startTime };
+  } catch (e) {
+    return { toolCallId, toolName: 'get_detected_ports', success: false, output: '', error: e instanceof Error ? e.message : 'Failed to detect ports', durationMs: Date.now() - startTime };
+  }
+}
+
+async function execCreatePortForward(
+  args: Record<string, unknown>,
+  resolved: ResolvedNode,
+  startTime: number,
+  toolCallId: string,
+): Promise<AiToolResult> {
+  const forwardType = typeof args.forward_type === 'string' ? args.forward_type : '';
+  const bindPort = Number(args.bind_port);
+  const targetPort = Number(args.target_port);
+  const targetHost = typeof args.target_host === 'string' ? args.target_host : 'localhost';
+  const bindAddr = typeof args.bind_addr === 'string' ? args.bind_addr : '127.0.0.1';
+
+  if (!forwardType || Number.isNaN(bindPort) || Number.isNaN(targetPort)) {
+    return { toolCallId, toolName: 'create_port_forward', success: false, output: '', error: 'Missing required arguments: forward_type, bind_port, target_port', durationMs: Date.now() - startTime };
+  }
+  if (bindPort < 1 || bindPort > 65535 || targetPort < 1 || targetPort > 65535) {
+    return { toolCallId, toolName: 'create_port_forward', success: false, output: '', error: 'Port must be between 1 and 65535', durationMs: Date.now() - startTime };
+  }
+
+  const nodes = useSessionTreeStore.getState().nodes;
+  const node = nodes.find(n => n.id === resolved.nodeId);
+  if (!node) {
+    return { toolCallId, toolName: 'create_port_forward', success: false, output: '', error: 'Node no longer available', durationMs: Date.now() - startTime };
+  }
+  const terminalId = node.runtime.terminalIds?.[0];
+  if (!terminalId) {
+    return { toolCallId, toolName: 'create_port_forward', success: false, output: '', error: 'No terminal sessions on this node', durationMs: Date.now() - startTime };
+  }
+
+  try {
+    const response = await api.createPortForward({
+      session_id: terminalId,
+      forward_type: forwardType as 'local' | 'remote' | 'dynamic',
+      bind_address: bindAddr,
+      bind_port: bindPort,
+      target_host: targetHost,
+      target_port: targetPort,
+    });
+
+    if (!response.success) {
+      return { toolCallId, toolName: 'create_port_forward', success: false, output: '', error: response.error || 'Failed to create port forward', durationMs: Date.now() - startTime };
+    }
+
+    return {
+      toolCallId, toolName: 'create_port_forward', success: true,
+      output: `Port forward created: ${forwardType} ${bindAddr}:${bindPort} → ${targetHost}:${targetPort} (id=${response.forward?.id || 'unknown'})`,
+      durationMs: Date.now() - startTime,
+    };
+  } catch (e) {
+    return { toolCallId, toolName: 'create_port_forward', success: false, output: '', error: e instanceof Error ? e.message : 'Failed to create port forward', durationMs: Date.now() - startTime };
+  }
+}
+
+async function execStopPortForward(
+  args: Record<string, unknown>,
+  resolved: ResolvedNode,
+  startTime: number,
+  toolCallId: string,
+): Promise<AiToolResult> {
+  const forwardId = typeof args.forward_id === 'string' ? args.forward_id : '';
+  if (!forwardId) {
+    return { toolCallId, toolName: 'stop_port_forward', success: false, output: '', error: 'Missing required argument: forward_id. Use list_port_forwards to find IDs.', durationMs: Date.now() - startTime };
+  }
+
+  const nodes = useSessionTreeStore.getState().nodes;
+  const node = nodes.find(n => n.id === resolved.nodeId);
+  if (!node) {
+    return { toolCallId, toolName: 'stop_port_forward', success: false, output: '', error: 'Node no longer available', durationMs: Date.now() - startTime };
+  }
+  const terminalId = node.runtime.terminalIds?.[0];
+  if (!terminalId) {
+    return { toolCallId, toolName: 'stop_port_forward', success: false, output: '', error: 'No terminal sessions on this node', durationMs: Date.now() - startTime };
+  }
+
+  try {
+    await api.stopPortForward(terminalId, forwardId);
+    return { toolCallId, toolName: 'stop_port_forward', success: true, output: `Port forward ${forwardId} stopped.`, durationMs: Date.now() - startTime };
+  } catch (e) {
+    return { toolCallId, toolName: 'stop_port_forward', success: false, output: '', error: e instanceof Error ? e.message : 'Failed to stop port forward', durationMs: Date.now() - startTime };
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// SFTP Tool Executors
+// ═══════════════════════════════════════════════════════════════════════════
+
+async function execSftpListDir(
+  args: Record<string, unknown>,
+  resolved: ResolvedNode,
+  startTime: number,
+  toolCallId: string,
+): Promise<AiToolResult> {
+  const path = typeof args.path === 'string' ? args.path : '';
+  if (!path) {
+    return { toolCallId, toolName: 'sftp_list_dir', success: false, output: '', error: 'Missing required argument: path', durationMs: Date.now() - startTime };
+  }
+
+  try {
+    const entries = await nodeSftpListDir(resolved.nodeId, path);
+    const lines = entries.map(e => {
+      const type = e.file_type === 'Directory' ? 'd' : e.file_type === 'Symlink' ? 'l' : '-';
+      const size = e.size != null ? ` ${e.size}B` : '';
+      const perm = e.permissions ?? '';
+      return `${type} ${perm} ${size} ${e.name}`;
+    });
+    const { text } = truncateOutput(lines.join('\n'));
+    return { toolCallId, toolName: 'sftp_list_dir', success: true, output: text, durationMs: Date.now() - startTime };
+  } catch (e) {
+    return { toolCallId, toolName: 'sftp_list_dir', success: false, output: '', error: e instanceof Error ? e.message : 'Failed to list directory', durationMs: Date.now() - startTime };
+  }
+}
+
+async function execSftpReadFile(
+  args: Record<string, unknown>,
+  resolved: ResolvedNode,
+  startTime: number,
+  toolCallId: string,
+): Promise<AiToolResult> {
+  const path = typeof args.path === 'string' ? args.path : '';
+  if (!path) {
+    return { toolCallId, toolName: 'sftp_read_file', success: false, output: '', error: 'Missing required argument: path', durationMs: Date.now() - startTime };
+  }
+
+  const maxSize = typeof args.max_size === 'number' ? args.max_size : undefined;
+
+  try {
+    const preview = await nodeSftpPreview(resolved.nodeId, path, maxSize);
+    if ('Text' in preview) {
+      const { data, language, encoding } = preview.Text;
+      const { text } = truncateOutput(data);
+      return { toolCallId, toolName: 'sftp_read_file', success: true, output: `Language: ${language ?? 'unknown'}\nEncoding: ${encoding ?? 'utf-8'}\n\n${text}`, durationMs: Date.now() - startTime };
+    } else if ('TooLarge' in preview) {
+      return { toolCallId, toolName: 'sftp_read_file', success: false, output: '', error: `File too large to preview (${preview.TooLarge.size} bytes, max ${preview.TooLarge.max_size})`, durationMs: Date.now() - startTime };
+    } else {
+      const contentType = Object.keys(preview)[0] ?? 'unknown';
+      return { toolCallId, toolName: 'sftp_read_file', success: false, output: '', error: `Cannot read file as text: content type is ${contentType}`, durationMs: Date.now() - startTime };
+    }
+  } catch (e) {
+    return { toolCallId, toolName: 'sftp_read_file', success: false, output: '', error: e instanceof Error ? e.message : 'Failed to read file', durationMs: Date.now() - startTime };
+  }
+}
+
+async function execSftpStat(
+  args: Record<string, unknown>,
+  resolved: ResolvedNode,
+  startTime: number,
+  toolCallId: string,
+): Promise<AiToolResult> {
+  const path = typeof args.path === 'string' ? args.path : '';
+  if (!path) {
+    return { toolCallId, toolName: 'sftp_stat', success: false, output: '', error: 'Missing required argument: path', durationMs: Date.now() - startTime };
+  }
+
+  try {
+    const info = await nodeSftpStat(resolved.nodeId, path);
+    const output = JSON.stringify({
+      name: info.name,
+      path: info.path,
+      type: info.file_type,
+      size: info.size,
+      modified: info.modified,
+      permissions: info.permissions,
+    }, null, 2);
+    return { toolCallId, toolName: 'sftp_stat', success: true, output, durationMs: Date.now() - startTime };
+  } catch (e) {
+    return { toolCallId, toolName: 'sftp_stat', success: false, output: '', error: e instanceof Error ? e.message : 'Failed to stat file', durationMs: Date.now() - startTime };
+  }
+}
+
+async function execSftpGetCwd(
+  resolved: ResolvedNode,
+  startTime: number,
+  toolCallId: string,
+): Promise<AiToolResult> {
+  try {
+    const snapshot = await nodeGetState(resolved.nodeId);
+    const cwd = snapshot.state.sftpCwd ?? '/';
+    return { toolCallId, toolName: 'sftp_get_cwd', success: true, output: cwd, durationMs: Date.now() - startTime };
+  } catch (e) {
+    return { toolCallId, toolName: 'sftp_get_cwd', success: false, output: '', error: e instanceof Error ? e.message : 'Failed to get SFTP cwd', durationMs: Date.now() - startTime };
+  }
+}
+
+async function execSftpWriteFile(
+  args: Record<string, unknown>,
+  resolved: ResolvedNode,
+  startTime: number,
+  toolCallId: string,
+): Promise<AiToolResult> {
+  const toolName = 'sftp_write_file';
+  const path = typeof args.path === 'string' ? args.path.trim() : '';
+  const content = typeof args.content === 'string' ? args.content : undefined;
+  const encoding = typeof args.encoding === 'string' ? args.encoding : undefined;
+
+  if (!path) return { toolCallId, toolName, success: false, output: '', error: 'Missing required argument: path', durationMs: Date.now() - startTime };
+  if (content === undefined) return { toolCallId, toolName, success: false, output: '', error: 'Missing required argument: content', durationMs: Date.now() - startTime };
+
+  try {
+    const result = await nodeSftpWrite(resolved.nodeId, path, content, encoding);
+    return { toolCallId, toolName, success: true, output: JSON.stringify({ path, size: result.size, mtime: result.mtime, encoding_used: result.encodingUsed, atomic_write: result.atomicWrite }, null, 2), durationMs: Date.now() - startTime };
+  } catch (e) {
+    return { toolCallId, toolName, success: false, output: '', error: e instanceof Error ? e.message : String(e), durationMs: Date.now() - startTime };
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// IDE Tool Executors
+// ═══════════════════════════════════════════════════════════════════════════
+
+function execIdeGetOpenFiles(
+  startTime: number,
+  toolCallId: string,
+): AiToolResult {
+  const { tabs, activeTabId } = useIdeStore.getState();
+  const output = JSON.stringify(tabs.map(t => ({
+    tab_id: t.id,
+    path: t.path,
+    name: t.name,
+    language: t.language,
+    is_dirty: t.isDirty,
+    is_pinned: t.isPinned,
+    is_active: t.id === activeTabId,
+  })), null, 2);
+  return { toolCallId, toolName: 'ide_get_open_files', success: true, output, durationMs: Date.now() - startTime };
+}
+
+function execIdeGetFileContent(
+  args: Record<string, unknown>,
+  startTime: number,
+  toolCallId: string,
+): AiToolResult {
+  const tabId = typeof args.tab_id === 'string' ? args.tab_id : '';
+  if (!tabId) {
+    return { toolCallId, toolName: 'ide_get_file_content', success: false, output: '', error: 'Missing required argument: tab_id. Use ide_get_open_files to find tab IDs.', durationMs: Date.now() - startTime };
+  }
+
+  const { tabs } = useIdeStore.getState();
+  const tab = tabs.find(t => t.id === tabId);
+  if (!tab) {
+    return { toolCallId, toolName: 'ide_get_file_content', success: false, output: '', error: `Tab not found: ${tabId}. Use ide_get_open_files to list available tabs.`, durationMs: Date.now() - startTime };
+  }
+
+  if (tab.content === null) {
+    return { toolCallId, toolName: 'ide_get_file_content', success: false, output: '', error: `File content not yet loaded for tab: ${tabId}`, durationMs: Date.now() - startTime };
+  }
+
+  const { text } = truncateOutput(tab.content);
+  const output = JSON.stringify({
+    path: tab.path,
+    language: tab.language,
+    is_dirty: tab.isDirty,
+    cursor: tab.cursor ?? null,
+    content: text,
+  }, null, 2);
+  return { toolCallId, toolName: 'ide_get_file_content', success: true, output, durationMs: Date.now() - startTime };
+}
+
+function execIdeGetProjectInfo(
+  startTime: number,
+  toolCallId: string,
+): AiToolResult {
+  const { project, nodeId } = useIdeStore.getState();
+  if (!project) {
+    return { toolCallId, toolName: 'ide_get_project_info', success: false, output: '', error: 'No project is currently open in IDE mode.', durationMs: Date.now() - startTime };
+  }
+  const output = JSON.stringify({
+    root_path: project.rootPath,
+    name: project.name,
+    is_git_repo: project.isGitRepo,
+    git_branch: project.gitBranch ?? null,
+    node_id: nodeId,
+  }, null, 2);
+  return { toolCallId, toolName: 'ide_get_project_info', success: true, output, durationMs: Date.now() - startTime };
+}
+
+async function execIdeReplaceString(
+  args: Record<string, unknown>,
+  startTime: number,
+  toolCallId: string,
+): Promise<AiToolResult> {
+  const toolName = 'ide_replace_string';
+  const tabId = typeof args.tab_id === 'string' ? args.tab_id : '';
+  const oldStr = typeof args.old_string === 'string' ? args.old_string : '';
+  const newStr = typeof args.new_string === 'string' ? args.new_string : '';
+  const shouldSave = args.save === true;
+
+  if (!tabId) return { toolCallId, toolName, success: false, output: '', error: 'Missing required argument: tab_id', durationMs: Date.now() - startTime };
+  if (!oldStr) return { toolCallId, toolName, success: false, output: '', error: 'Missing required argument: old_string', durationMs: Date.now() - startTime };
+
+  const ideStore = useIdeStore.getState();
+  const result = ideStore.replaceStringInTab(tabId, oldStr, newStr);
+  if (!result.success) {
+    return { toolCallId, toolName, success: false, output: '', error: result.error ?? 'Replace failed', durationMs: Date.now() - startTime };
+  }
+
+  try {
+    if (shouldSave) await ideStore.saveFile(tabId);
+  } catch (e) {
+    return { toolCallId, toolName, success: true, output: `String replaced successfully but save failed: ${e instanceof Error ? e.message : String(e)}`, durationMs: Date.now() - startTime };
+  }
+
+  const tab = useIdeStore.getState().tabs.find(t => t.id === tabId);
+  return { toolCallId, toolName, success: true, output: `Replaced in ${tab?.name ?? tabId}${shouldSave ? ' (saved)' : ' (unsaved)'}`, durationMs: Date.now() - startTime };
+}
+
+async function execIdeInsertText(
+  args: Record<string, unknown>,
+  startTime: number,
+  toolCallId: string,
+): Promise<AiToolResult> {
+  const toolName = 'ide_insert_text';
+  const tabId = typeof args.tab_id === 'string' ? args.tab_id : '';
+  const line = typeof args.line === 'number' ? args.line : 0;
+  const text = typeof args.text === 'string' ? args.text : '';
+  const shouldSave = args.save === true;
+
+  if (!tabId) return { toolCallId, toolName, success: false, output: '', error: 'Missing required argument: tab_id', durationMs: Date.now() - startTime };
+  if (!line) return { toolCallId, toolName, success: false, output: '', error: 'Missing required argument: line', durationMs: Date.now() - startTime };
+  if (!text) return { toolCallId, toolName, success: false, output: '', error: 'Missing required argument: text', durationMs: Date.now() - startTime };
+
+  const ideStore = useIdeStore.getState();
+  const result = ideStore.insertTextInTab(tabId, line, text);
+  if (!result.success) {
+    return { toolCallId, toolName, success: false, output: '', error: result.error ?? 'Insert failed', durationMs: Date.now() - startTime };
+  }
+
+  try {
+    if (shouldSave) await ideStore.saveFile(tabId);
+  } catch (e) {
+    return { toolCallId, toolName, success: true, output: `Text inserted at line ${result.insertedAtLine} but save failed: ${e instanceof Error ? e.message : String(e)}`, durationMs: Date.now() - startTime };
+  }
+
+  const tab = useIdeStore.getState().tabs.find(t => t.id === tabId);
+  return { toolCallId, toolName, success: true, output: `Inserted ${text.split('\n').length} line(s) at line ${result.insertedAtLine} in ${tab?.name ?? tabId}${shouldSave ? ' (saved)' : ' (unsaved)'}`, durationMs: Date.now() - startTime };
+}
+
+async function execIdeOpenFile(
+  args: Record<string, unknown>,
+  startTime: number,
+  toolCallId: string,
+): Promise<AiToolResult> {
+  const toolName = 'ide_open_file';
+  const path = typeof args.path === 'string' ? args.path.trim() : '';
+
+  if (!path) return { toolCallId, toolName, success: false, output: '', error: 'Missing required argument: path', durationMs: Date.now() - startTime };
+
+  const ideStore = useIdeStore.getState();
+  if (!ideStore.nodeId) {
+    return { toolCallId, toolName, success: false, output: '', error: 'No IDE project is open. Open an IDE tab first.', durationMs: Date.now() - startTime };
+  }
+
+  try {
+    await ideStore.openFile(path);
+    const tab = useIdeStore.getState().tabs.find(t => t.path === path);
+    if (!tab) {
+      return { toolCallId, toolName, success: false, output: '', error: 'File opened but tab not found (may be binary or too large)', durationMs: Date.now() - startTime };
+    }
+    const lineCount = tab.content?.split('\n').length ?? 0;
+    return { toolCallId, toolName, success: true, output: JSON.stringify({ tab_id: tab.id, path: tab.path, name: tab.name, language: tab.language, lines: lineCount }, null, 2), durationMs: Date.now() - startTime };
+  } catch (e) {
+    return { toolCallId, toolName, success: false, output: '', error: e instanceof Error ? e.message : String(e), durationMs: Date.now() - startTime };
+  }
+}
+
+async function execIdeCreateFile(
+  args: Record<string, unknown>,
+  startTime: number,
+  toolCallId: string,
+): Promise<AiToolResult> {
+  const toolName = 'ide_create_file';
+  const fullPath = typeof args.path === 'string' ? args.path.trim() : '';
+  const content = typeof args.content === 'string' ? args.content : '';
+
+  if (!fullPath) return { toolCallId, toolName, success: false, output: '', error: 'Missing required argument: path', durationMs: Date.now() - startTime };
+
+  const ideStore = useIdeStore.getState();
+  if (!ideStore.nodeId) {
+    return { toolCallId, toolName, success: false, output: '', error: 'No IDE project is open. Open an IDE tab first.', durationMs: Date.now() - startTime };
+  }
+
+  try {
+    // Split path into parent + name
+    const lastSlash = fullPath.lastIndexOf('/');
+    const parentPath = lastSlash > 0 ? fullPath.substring(0, lastSlash) : '/';
+    const name = fullPath.substring(lastSlash + 1);
+
+    if (!name) return { toolCallId, toolName, success: false, output: '', error: 'Invalid path: no filename', durationMs: Date.now() - startTime };
+
+    await ideStore.createFile(parentPath, name);
+    let warning: string | null = null;
+
+    // If content was provided, write it into the new tab
+    if (content) {
+      try {
+        await ideStore.openFile(fullPath);
+        const tab = useIdeStore.getState().tabs.find(t => t.path === fullPath);
+        if (!tab) {
+          warning = 'File was created, but the IDE tab could not be opened automatically.';
+        } else {
+          useIdeStore.setState(state => ({
+            tabs: state.tabs.map(t =>
+              t.id === tab.id
+                ? { ...t, content, isDirty: true, contentVersion: t.contentVersion + 1 }
+                : t
+            ),
+          }));
+          await useIdeStore.getState().saveFile(tab.id);
+        }
+      } catch (e) {
+        warning = `File was created, but initial content setup failed: ${e instanceof Error ? e.message : String(e)}`;
+      }
+    }
+
+    const tab = useIdeStore.getState().tabs.find(t => t.path === fullPath);
+    return {
+      toolCallId,
+      toolName,
+      success: true,
+      output: JSON.stringify({ tab_id: tab?.id ?? null, path: fullPath, name, ...(warning ? { warning } : {}) }, null, 2),
+      durationMs: Date.now() - startTime,
+    };
+  } catch (e) {
+    return { toolCallId, toolName, success: false, output: '', error: e instanceof Error ? e.message : String(e), durationMs: Date.now() - startTime };
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// Local Terminal Tool Executors
+// ═══════════════════════════════════════════════════════════════════════════
+
+async function execLocalListShells(startTime: number, toolCallId: string): Promise<AiToolResult> {
+  try {
+    const shells = await api.localListShells();
+    const output = shells.map((s: { id: string; label: string; path: string; isDefault?: boolean }) =>
+      `${s.label} (${s.path})${s.isDefault ? ' [default]' : ''}`
+    ).join('\n');
+    return { toolCallId, toolName: 'local_list_shells', success: true, output: output || 'No shells found', durationMs: Date.now() - startTime };
+  } catch (e) {
+    return { toolCallId, toolName: 'local_list_shells', success: false, output: '', error: e instanceof Error ? e.message : String(e), durationMs: Date.now() - startTime };
+  }
+}
+
+async function execLocalGetTerminalInfo(startTime: number, toolCallId: string): Promise<AiToolResult> {
+  try {
+    const [terminals, backgrounds] = await Promise.all([
+      api.localListTerminals(),
+      api.localListBackground(),
+    ]);
+    const lines: string[] = [];
+    if (terminals.length > 0) {
+      lines.push('Active terminals:');
+      terminals.forEach((t) => {
+        lines.push(`  ${t.id} — ${t.shell?.path || 'unknown'} (${t.cols}×${t.rows})`);
+      });
+    }
+    if (backgrounds.length > 0) {
+      lines.push('Background sessions:');
+      backgrounds.forEach((b) => {
+        lines.push(`  ${b.id} — ${b.shell?.path || 'unknown'}`);
+      });
+    }
+    return { toolCallId, toolName: 'local_get_terminal_info', success: true, output: lines.length > 0 ? lines.join('\n') : 'No local terminals', durationMs: Date.now() - startTime };
+  } catch (e) {
+    return { toolCallId, toolName: 'local_get_terminal_info', success: false, output: '', error: e instanceof Error ? e.message : String(e), durationMs: Date.now() - startTime };
+  }
+}
+
+async function execLocalExec(
+  args: Record<string, unknown>,
+  startTime: number,
+  toolCallId: string,
+  dangerousCommandApproved: boolean,
+): Promise<AiToolResult> {
+  const command = args.command as string | undefined;
+  if (!command) {
+    return { toolCallId, toolName: 'local_exec', success: false, output: '', error: 'Missing required argument: command', durationMs: Date.now() - startTime };
+  }
+
+  try {
+    const result = await api.localExecCommand(
+      command,
+      args.cwd as string | undefined,
+      args.timeout_secs as number | undefined,
+      dangerousCommandApproved,
+    );
+
+    if (result.timedOut) {
+      return { toolCallId, toolName: 'local_exec', success: false, output: result.stderr, error: 'Command timed out', durationMs: Date.now() - startTime };
+    }
+
+    const parts: string[] = [];
+    if (result.stdout) parts.push(result.stdout);
+    if (result.stderr) parts.push(`[stderr]\n${result.stderr}`);
+    parts.push(`[exit_code: ${result.exitCode ?? 'unknown'}]`);
+
+    return { toolCallId, toolName: 'local_exec', success: (result.exitCode === 0), output: parts.join('\n'), durationMs: Date.now() - startTime };
+  } catch (e) {
+    return { toolCallId, toolName: 'local_exec', success: false, output: '', error: e instanceof Error ? e.message : String(e), durationMs: Date.now() - startTime };
+  }
+}
+
+async function execLocalGetDrives(startTime: number, toolCallId: string): Promise<AiToolResult> {
+  try {
+    const drives = await api.localGetDrives();
+    const output = drives.map((d) => {
+      const total = d.totalSpace ? `${(d.totalSpace / (1024 ** 3)).toFixed(1)}GB` : '?';
+      const avail = d.availableSpace ? `${(d.availableSpace / (1024 ** 3)).toFixed(1)}GB free` : '';
+      return `${d.path} — ${d.name} (${d.driveType}) ${total} ${avail}${d.isReadOnly ? ' [read-only]' : ''}`.trim();
+    }).join('\n');
+    return { toolCallId, toolName: 'local_get_drives', success: true, output: output || 'No drives found', durationMs: Date.now() - startTime };
+  } catch (e) {
+    return { toolCallId, toolName: 'local_get_drives', success: false, output: '', error: e instanceof Error ? e.message : String(e), durationMs: Date.now() - startTime };
+  }
+}
+
+async function execOpenLocalTerminal(args: Record<string, unknown>, startTime: number, toolCallId: string, skipFocus?: boolean): Promise<AiToolResult> {
+  try {
+    const terminals = useLocalTerminalStore.getState().terminals;
+    if (terminals.size >= 10) {
+      return { toolCallId, toolName: 'open_local_terminal', success: false, output: '', error: 'Too many local terminals open (max 10). Close some before opening new ones.', durationMs: Date.now() - startTime };
+    }
+    const cwd = typeof args.cwd === 'string' ? args.cwd : undefined;
+    const info = await useLocalTerminalStore.getState().createTerminal(
+      cwd ? { cwd } : undefined,
+    );
+    useAppStore.getState().createTab('local_terminal', info.id, skipFocus ? { skipFocus } : undefined);
+    return {
+      toolCallId,
+      toolName: 'open_local_terminal',
+      success: true,
+      output: `Local terminal opened. Session ID: ${info.id}, Shell: ${info.shell?.label ?? 'unknown'}`,
+      durationMs: Date.now() - startTime,
+    };
+  } catch (e) {
+    return {
+      toolCallId,
+      toolName: 'open_local_terminal',
+      success: false,
+      output: '',
+      error: e instanceof Error ? e.message : String(e),
+      durationMs: Date.now() - startTime,
+    };
+  }
+}
+
+const ALLOWED_SINGLETON_TABS = new Set([
+  'settings', 'connection_monitor', 'connection_pool', 'topology',
+  'file_manager', 'session_manager', 'plugin_manager', 'launcher',
+]);
+
+function execOpenTab(args: Record<string, unknown>, startTime: number, toolCallId: string, skipFocus?: boolean): AiToolResult {
+  const tabType = typeof args.tab_type === 'string' ? args.tab_type.trim() : '';
+  if (!tabType || !ALLOWED_SINGLETON_TABS.has(tabType)) {
+    return { toolCallId, toolName: 'open_tab', success: false, output: '', error: `Invalid tab_type. Allowed: ${[...ALLOWED_SINGLETON_TABS].join(', ')}`, durationMs: Date.now() - startTime };
+  }
+  useAppStore.getState().createTab(tabType as TabType, undefined, skipFocus ? { skipFocus } : undefined);
+  return { toolCallId, toolName: 'open_tab', success: true, output: `Opened ${tabType} tab.`, durationMs: Date.now() - startTime };
+}
+
+const ALLOWED_SESSION_TABS = new Set(['sftp', 'ide', 'forwards']);
+
+function execOpenSessionTab(args: Record<string, unknown>, startTime: number, toolCallId: string, skipFocus?: boolean): AiToolResult {
+  const tabType = typeof args.tab_type === 'string' ? args.tab_type.trim() : '';
+  const nodeId = typeof args.node_id === 'string' ? args.node_id.trim() : '';
+  if (!tabType || !ALLOWED_SESSION_TABS.has(tabType)) {
+    return { toolCallId, toolName: 'open_session_tab', success: false, output: '', error: `Invalid tab_type. Allowed: ${[...ALLOWED_SESSION_TABS].join(', ')}`, durationMs: Date.now() - startTime };
+  }
+  if (!nodeId) {
+    return { toolCallId, toolName: 'open_session_tab', success: false, output: '', error: 'Missing required argument: node_id. Use list_sessions to discover available nodes.', durationMs: Date.now() - startTime };
+  }
+  // Resolve the node to get its terminal session ID
+  const node = useSessionTreeStore.getState().nodes.find(n => n.id === nodeId);
+  if (!node) {
+    return { toolCallId, toolName: 'open_session_tab', success: false, output: '', error: `Node not found: ${nodeId}`, durationMs: Date.now() - startTime };
+  }
+  const status = node.runtime?.status;
+  if (status !== 'connected' && status !== 'active') {
+    return { toolCallId, toolName: 'open_session_tab', success: false, output: '', error: `Node ${nodeId} is not connected (status: ${status ?? 'unknown'}). Wait for it to connect first.`, durationMs: Date.now() - startTime };
+  }
+  const terminalId = node.runtime?.terminalIds?.[0];
+  if (!terminalId) {
+    return { toolCallId, toolName: 'open_session_tab', success: false, output: '', error: `Node ${nodeId} has no active terminal session. Is it connected?`, durationMs: Date.now() - startTime };
+  }
+  useAppStore.getState().createTab(tabType as TabType, terminalId, { nodeId, ...(skipFocus ? { skipFocus } : {}) });
+  return { toolCallId, toolName: 'open_session_tab', success: true, output: `Opened ${tabType} tab for node ${nodeId}.`, durationMs: Date.now() - startTime };
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// Settings Tool Executors
+// ═══════════════════════════════════════════════════════════════════════════
+
+function execGetSettings(args: Record<string, unknown>, startTime: number, toolCallId: string): AiToolResult {
+  const section = args.section as string | undefined;
+  const settings = useSettingsStore.getState().settings;
+
+  const REDACTED_VALUE = '[redacted]';
+
+  const redactEnvValues = (value: unknown): Record<string, string> | undefined => {
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
+    const entries = Object.keys(value as Record<string, unknown>)
+      .filter((key) => key.trim().length > 0)
+      .sort()
+      .map((key) => [key, REDACTED_VALUE] as const);
+    return Object.fromEntries(entries);
+  };
+
+  const redactSensitiveArgs = (value: unknown): string[] | undefined => {
+    if (!Array.isArray(value)) return undefined;
+    const redacted: string[] = [];
+    let redactNext = false;
+
+    for (const entry of value) {
+      const arg = typeof entry === 'string' ? entry : String(entry);
+
+      if (redactNext) {
+        redacted.push(REDACTED_VALUE);
+        redactNext = false;
+        continue;
+      }
+
+      const trimmed = arg.trim();
+      const lower = trimmed.toLowerCase();
+      const isSensitiveFlag = /^--?(?:api[-_]?key|auth(?:orization)?|bearer|password|secret|token)\b/.test(lower);
+
+      if (isSensitiveFlag && trimmed.includes('=')) {
+        redacted.push(trimmed.replace(/=.*/, `=${REDACTED_VALUE}`));
+        continue;
+      }
+
+      if (isSensitiveFlag) {
+        redacted.push(trimmed);
+        redactNext = true;
+        continue;
+      }
+
+      redacted.push(trimmed);
+    }
+
+    return redacted;
+  };
+
+  const sanitizeAiSettings = (value: unknown): unknown => {
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) return value;
+    const raw = value as Record<string, unknown>;
+    const providers = Array.isArray(raw.providers)
+      ? (raw.providers as Array<Record<string, unknown>>).map((provider) => ({
+          id: provider.id,
+          name: provider.name,
+          type: provider.type,
+          enabled: provider.enabled,
+        }))
+      : raw.providers;
+
+    const mcpServers = Array.isArray(raw.mcpServers)
+      ? (raw.mcpServers as Array<Record<string, unknown>>).map((server) => {
+          const env = redactEnvValues(server.env);
+          const args = redactSensitiveArgs(server.args);
+          return {
+            id: server.id,
+            name: server.name,
+            transport: server.transport,
+            url: server.url,
+            command: server.command,
+            ...(args !== undefined ? { args } : {}),
+            enabled: server.enabled,
+            retryOnDisconnect: server.retryOnDisconnect,
+            ...(env !== undefined ? { env } : {}),
+            ...(typeof server.authToken === 'string' && server.authToken.length > 0
+              ? { hasLegacyAuthToken: true }
+              : {}),
+          };
+        })
+      : raw.mcpServers;
+
+    return {
+      ...raw,
+      providers,
+      ...(mcpServers !== undefined ? { mcpServers } : {}),
+    };
+  };
+
+  const sanitizeLocalTerminalSettings = (value: unknown): unknown => {
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) return value;
+    const raw = value as Record<string, unknown>;
+    const customEnvVars = redactEnvValues(raw.customEnvVars);
+    return {
+      ...raw,
+      ...(customEnvVars ? { customEnvVars } : {}),
+    };
+  };
+
+  const sanitizeSection = (sectionName: string, value: unknown): unknown => {
+    if (sectionName === 'ai') return sanitizeAiSettings(value);
+    if (sectionName === 'localTerminal') return sanitizeLocalTerminalSettings(value);
+    return value;
+  };
+
+  if (section) {
+    const sectionData = (settings as unknown as Record<string, unknown>)[section];
+    if (sectionData === undefined) {
+      return { toolCallId, toolName: 'get_settings', success: false, output: '', error: `Unknown settings section: ${section}`, durationMs: Date.now() - startTime };
+    }
+    const safe = sanitizeSection(section, sectionData);
+    return { toolCallId, toolName: 'get_settings', success: true, output: JSON.stringify(safe, null, 2), durationMs: Date.now() - startTime };
+  }
+
+  // Sanitize the full settings object before exposing it to AI tools.
+  const safeSettings = { ...settings as unknown as Record<string, unknown> };
+  if (safeSettings.ai) safeSettings.ai = sanitizeAiSettings(safeSettings.ai);
+  if (safeSettings.localTerminal) safeSettings.localTerminal = sanitizeLocalTerminalSettings(safeSettings.localTerminal);
+  return { toolCallId, toolName: 'get_settings', success: true, output: JSON.stringify(safeSettings, null, 2), durationMs: Date.now() - startTime };
+}
+
+function execUpdateSetting(args: Record<string, unknown>, startTime: number, toolCallId: string): AiToolResult {
+  const section = args.section as string | undefined;
+  const key = args.key as string | undefined;
+  const value = args.value;
+
+  if (!section || !key || value === undefined) {
+    return { toolCallId, toolName: 'update_setting', success: false, output: '', error: 'Missing required arguments: section, key, value', durationMs: Date.now() - startTime };
+  }
+
+  // Security: only allow modifying safe setting sections
+  const ALLOWED_SECTIONS = new Set(['terminal', 'appearance', 'connectionDefaults', 'sftp', 'ide', 'reconnect', 'general']);
+  if (!ALLOWED_SECTIONS.has(section)) {
+    return { toolCallId, toolName: 'update_setting', success: false, output: '', error: `Cannot modify '${section}' settings — only ${[...ALLOWED_SECTIONS].join(', ')} are allowed`, durationMs: Date.now() - startTime };
+  }
+
+  try {
+    const store = useSettingsStore.getState();
+    const updateMethod = `update${section.charAt(0).toUpperCase()}${section.slice(1)}` as keyof typeof store;
+    if (typeof store[updateMethod] !== 'function') {
+      return { toolCallId, toolName: 'update_setting', success: false, output: '', error: `No update method for section: ${section}`, durationMs: Date.now() - startTime };
+    }
+    (store[updateMethod] as (key: string, value: unknown) => void)(key, value);
+    return { toolCallId, toolName: 'update_setting', success: true, output: `Updated ${section}.${key}`, durationMs: Date.now() - startTime };
+  } catch (e) {
+    return { toolCallId, toolName: 'update_setting', success: false, output: '', error: e instanceof Error ? e.message : String(e), durationMs: Date.now() - startTime };
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// Connection Pool Tool Executors
+// ═══════════════════════════════════════════════════════════════════════════
+
+async function execGetPoolStats(startTime: number, toolCallId: string): Promise<AiToolResult> {
+  try {
+    const stats = await api.sshGetPoolStats();
+    return { toolCallId, toolName: 'get_pool_stats', success: true, output: JSON.stringify(stats, null, 2), durationMs: Date.now() - startTime };
+  } catch (e) {
+    return { toolCallId, toolName: 'get_pool_stats', success: false, output: '', error: e instanceof Error ? e.message : String(e), durationMs: Date.now() - startTime };
+  }
+}
+
+async function execSetPoolConfig(args: Record<string, unknown>, startTime: number, toolCallId: string): Promise<AiToolResult> {
+  try {
+    if (args.keepalive_interval_secs !== undefined) {
+      return {
+        toolCallId,
+        toolName: 'set_pool_config',
+        success: false,
+        output: '',
+        error: 'keepalive_interval_secs is not supported by the current connection pool backend.',
+        durationMs: Date.now() - startTime,
+      };
+    }
+
+    // Build a full config object, using defaults for missing fields
+    const idleTimeout = typeof args.idle_timeout_secs === 'number' ? args.idle_timeout_secs : 300;
+    const maxConns = typeof args.max_connections === 'number' ? Math.max(1, Math.min(100, args.max_connections as number)) : 10;
+
+    const config: import('../../../types').ConnectionPoolConfig = {
+      idleTimeoutSecs: idleTimeout,
+      maxConnections: maxConns,
+      protectOnExit: true,
+    };
+
+    await api.sshSetPoolConfig(config);
+    const changed = Object.entries(args).filter(([k]) => ['idle_timeout_secs', 'max_connections'].includes(k)).map(([k]) => k);
+    return { toolCallId, toolName: 'set_pool_config', success: true, output: `Pool config updated: ${changed.join(', ') || 'no changes'}`, durationMs: Date.now() - startTime };
+  } catch (e) {
+    return { toolCallId, toolName: 'set_pool_config', success: false, output: '', error: e instanceof Error ? e.message : String(e), durationMs: Date.now() - startTime };
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// Connection Monitor Tool Executors
+// ═══════════════════════════════════════════════════════════════════════════
+
+async function execGetAllHealth(startTime: number, toolCallId: string): Promise<AiToolResult> {
+  try {
+    const health = await api.getAllHealthStatus();
+    return { toolCallId, toolName: 'get_all_health', success: true, output: JSON.stringify(health, null, 2), durationMs: Date.now() - startTime };
+  } catch (e) {
+    return { toolCallId, toolName: 'get_all_health', success: false, output: '', error: e instanceof Error ? e.message : String(e), durationMs: Date.now() - startTime };
+  }
+}
+
+async function execGetResourceMetrics(args: Record<string, unknown>, startTime: number, toolCallId: string): Promise<AiToolResult> {
+  const connectionId = args.connection_id as string | undefined;
+  if (!connectionId) {
+    return { toolCallId, toolName: 'get_resource_metrics', success: false, output: '', error: 'Missing required argument: connection_id', durationMs: Date.now() - startTime };
+  }
+
+  try {
+    const metrics = await api.getResourceMetrics(connectionId);
+    return { toolCallId, toolName: 'get_resource_metrics', success: true, output: JSON.stringify(metrics, null, 2), durationMs: Date.now() - startTime };
+  } catch (e) {
+    return { toolCallId, toolName: 'get_resource_metrics', success: false, output: '', error: e instanceof Error ? e.message : String(e), durationMs: Date.now() - startTime };
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// Session Manager Tool Executors
+// ═══════════════════════════════════════════════════════════════════════════
+
+async function execListSavedConnections(startTime: number, toolCallId: string): Promise<AiToolResult> {
+  try {
+    const connections = await api.getConnections();
+    // Filter out sensitive fields (passwords, key paths)
+    const safe = connections.map((c) => ({
+      id: c.id,
+      host: c.host,
+      port: c.port,
+      username: c.username,
+      name: c.name,
+      created_at: c.created_at,
+      group: c.group,
+    }));
+    return { toolCallId, toolName: 'list_saved_connections', success: true, output: JSON.stringify(safe, null, 2), durationMs: Date.now() - startTime };
+  } catch (e) {
+    return { toolCallId, toolName: 'list_saved_connections', success: false, output: '', error: e instanceof Error ? e.message : String(e), durationMs: Date.now() - startTime };
+  }
+}
+
+async function execSearchSavedConnections(args: Record<string, unknown>, startTime: number, toolCallId: string): Promise<AiToolResult> {
+  const query = args.query as string | undefined;
+  if (!query) {
+    return { toolCallId, toolName: 'search_saved_connections', success: false, output: '', error: 'Missing required argument: query', durationMs: Date.now() - startTime };
+  }
+
+  try {
+    const connections = await api.searchConnections(query);
+    const safe = connections.map((c) => ({
+      id: c.id,
+      host: c.host,
+      port: c.port,
+      username: c.username,
+      name: c.name,
+      group: c.group,
+    }));
+    return { toolCallId, toolName: 'search_saved_connections', success: true, output: JSON.stringify(safe, null, 2), durationMs: Date.now() - startTime };
+  } catch (e) {
+    return { toolCallId, toolName: 'search_saved_connections', success: false, output: '', error: e instanceof Error ? e.message : String(e), durationMs: Date.now() - startTime };
+  }
+}
+
+async function execGetSessionTree(startTime: number, toolCallId: string): Promise<AiToolResult> {
+  try {
+    const tree = await api.getSessionTree();
+    return { toolCallId, toolName: 'get_session_tree', success: true, output: JSON.stringify(tree, null, 2), durationMs: Date.now() - startTime };
+  } catch (e) {
+    return { toolCallId, toolName: 'get_session_tree', success: false, output: '', error: e instanceof Error ? e.message : String(e), durationMs: Date.now() - startTime };
+  }
+}
+
+async function execConnectSavedSession(args: Record<string, unknown>, startTime: number, toolCallId: string, skipFocus?: boolean): Promise<AiToolResult> {
+  const toolName = 'connect_saved_session';
+  const connectionId = typeof args.connection_id === 'string' ? args.connection_id.trim() : '';
+  if (!connectionId) {
+    return { toolCallId, toolName, success: false, output: '', error: 'Missing required argument: connection_id. Use list_saved_connections to find available IDs.', durationMs: Date.now() - startTime };
+  }
+
+  try {
+    const { connectToSaved } = await import('@/lib/connectToSaved');
+
+    // Track what was opened and any errors
+    let connectError: string | null = null;
+    const createTab = (_type: 'terminal', sessionId: string) => {
+      useAppStore.getState().createTab('terminal', sessionId, skipFocus ? { skipFocus } : undefined);
+    };
+
+    const connectPromise = connectToSaved(connectionId, {
+      createTab,
+      toast: () => {}, // No-op: AI context doesn't need toasts
+      t: (key: string) => key, // Pass-through: not displayed to user
+      onError: (connId, reason) => {
+        if (reason === 'missing-password') {
+          connectError = `Connection ${connId} requires a password prompt and cannot be completed non-interactively.`;
+          return;
+        }
+        connectError = `Connection failed for ${connId}`;
+      },
+    });
+    const timeout = new Promise<never>((_, reject) =>
+      setTimeout(() => reject(new Error('Connection timed out after 90 seconds')), 90_000)
+    );
+    const connectResult = await Promise.race([connectPromise, timeout]);
+
+    if (connectError) {
+      return { toolCallId, toolName, success: false, output: '', error: connectError, durationMs: Date.now() - startTime };
+    }
+
+    if (!connectResult) {
+      return { toolCallId, toolName, success: false, output: '', error: 'Connection did not produce a terminal session.', durationMs: Date.now() - startTime };
+    }
+
+    const connectedNode = useSessionTreeStore.getState().getNode(connectResult.nodeId);
+
+    const info: Record<string, unknown> = {
+      connection_id: connectionId,
+      session_id: connectResult.sessionId,
+      node_id: connectResult.nodeId,
+    };
+    if (connectedNode) {
+      info.host = connectedNode.host;
+      info.port = connectedNode.port;
+      info.username = connectedNode.username;
+      info.status = connectedNode.runtime?.status;
+    }
+
+    return {
+      toolCallId,
+      toolName,
+      success: true,
+      output: `SSH connection established and terminal opened.\n${JSON.stringify(info, null, 2)}`,
+      durationMs: Date.now() - startTime,
+    };
+  } catch (e) {
+    const errorMsg = e instanceof Error ? e.message : String(e);
+    // Provide actionable error messages
+    if (errorMsg.includes('not found') || errorMsg.includes('No connection')) {
+      return { toolCallId, toolName, success: false, output: '', error: `Saved connection not found: ${connectionId}. Use list_saved_connections to see available connections.`, durationMs: Date.now() - startTime };
+    }
+    if (errorMsg.includes('authentication') || errorMsg.includes('Auth')) {
+      return { toolCallId, toolName, success: false, output: '', error: `Authentication failed for connection ${connectionId}. The user may need to update credentials in the connection settings.`, durationMs: Date.now() - startTime };
+    }
+    return { toolCallId, toolName, success: false, output: '', error: errorMsg, durationMs: Date.now() - startTime };
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// Plugin Manager Tool Executors
+// ═══════════════════════════════════════════════════════════════════════════
+
+function execListPlugins(startTime: number, toolCallId: string): AiToolResult {
+  const plugins = usePluginStore.getState().plugins;
+  const summary: { id: string; name: string; version: string; state: string; hasError: boolean }[] = [];
+  plugins.forEach((p, id) => {
+    summary.push({
+      id,
+      name: p.manifest?.name ?? id,
+      version: p.manifest?.version ?? 'unknown',
+      state: p.state,
+      hasError: !!p.error,
+    });
+  });
+  return { toolCallId, toolName: 'list_plugins', success: true, output: JSON.stringify(summary, null, 2), durationMs: Date.now() - startTime };
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// Utility
+// ═══════════════════════════════════════════════════════════════════════════
+
+function shellEscape(s: string): string {
+  return "'" + s.replace(/'/g, "'\\''") + "'";
+}
+
+function formatTreeEntries(entries: AgentFileEntry[], indent: string): string {
+  return entries
+    .map((e) => {
+      const prefix = e.file_type === 'directory' ? `${indent}${e.name}/` : `${indent}${e.name}`;
+      const children = e.children && Array.isArray(e.children) && e.children.length > 0
+        ? '\n' + formatTreeEntries(e.children as typeof entries, indent + '  ')
+        : '';
+      return prefix + children;
+    })
+    .join('\n');
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// MCP Resource Tools
+// ═══════════════════════════════════════════════════════════════════════════
+
+async function execListMcpResources(startTime: number, toolCallId: string): Promise<AiToolResult> {
+  const { useMcpRegistry } = await import('../mcp');
+  const resources = useMcpRegistry.getState().getAllMcpResources();
+  if (resources.length === 0) {
+    return { toolCallId, toolName: 'list_mcp_resources', success: true, output: 'No MCP resources available. Either no MCP servers are connected, or none expose resources.', durationMs: Date.now() - startTime };
+  }
+  const lines = resources.map(r =>
+    `[${r.serverName}] ${r.name} (${r.uri})${r.mimeType ? ` [${r.mimeType}]` : ''}${r.description ? ` — ${r.description}` : ''}  server_id=${r.serverId}`
+  );
+  return { toolCallId, toolName: 'list_mcp_resources', success: true, output: lines.join('\n'), durationMs: Date.now() - startTime };
+}
+
+async function execReadMcpResource(
+  args: Record<string, unknown>,
+  startTime: number,
+  toolCallId: string,
+): Promise<AiToolResult> {
+  const serverId = String(args.server_id ?? '');
+  const uri = String(args.uri ?? '');
+  if (!serverId || !uri) {
+    return { toolCallId, toolName: 'read_mcp_resource', success: false, output: '', error: 'Both server_id and uri are required.', durationMs: Date.now() - startTime };
+  }
+  const { useMcpRegistry } = await import('../mcp');
+  const content = await useMcpRegistry.getState().readResource(serverId, uri);
+  const text = content.text ?? (content.blob ? `[base64 binary, ${content.blob.length} chars, mime=${content.mimeType ?? 'unknown'}]` : '(empty)');
+  const output = text.slice(0, MAX_OUTPUT_BYTES);
+  return {
+    toolCallId,
+    toolName: 'read_mcp_resource',
+    success: true,
+    output,
+    durationMs: Date.now() - startTime,
+    truncated: text.length > MAX_OUTPUT_BYTES,
+  };
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// MCP Tool Execution
+// ═══════════════════════════════════════════════════════════════════════════
+
+async function executeMcpTool(
+  toolName: string,
+  args: Record<string, unknown>,
+  startTime: number,
+  toolCallId: string,
+): Promise<AiToolResult> {
+  const { useMcpRegistry } = await import('../mcp');
+  const registry = useMcpRegistry.getState();
+  const match = registry.findServerForTool(toolName);
+
+  if (!match) {
+    return { toolCallId, toolName, success: false, output: '', error: `No MCP server found for tool: ${toolName}`, durationMs: Date.now() - startTime };
+  }
+
+  const { server, originalName } = match;
+
+  const result = await registry.callTool(server.config.id, originalName, args);
+
+  // Extract text content from MCP result
+  const textParts = result.content
+    .filter(c => c.type === 'text' && c.text)
+    .map(c => c.text!);
+  const output = textParts.join('\n').slice(0, MAX_OUTPUT_BYTES);
+
+  const rawText = textParts.join('\n');
+  return {
+    toolCallId,
+    toolName,
+    success: !result.isError,
+    output: result.isError ? '' : output,
+    error: result.isError ? (output || 'MCP tool returned an error with no message.') : undefined,
+    durationMs: Date.now() - startTime,
+    truncated: !result.isError && rawText.length > MAX_OUTPUT_BYTES,
+  };
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// Status & Observability Tools
+// ═══════════════════════════════════════════════════════════════════════════
+
+function execGetEventLog(
+  args: Record<string, unknown>,
+  startTime: number,
+  toolCallId: string,
+): AiToolResult {
+  const state = useEventLogStore.getState();
+  let entries = [...state.entries];
+
+  // Optional severity filter
+  const severity = typeof args.severity === 'string' ? args.severity : null;
+  if (severity) {
+    if (['info', 'warn', 'error'].includes(severity)) {
+      entries = entries.filter(e => e.severity === severity);
+    } else {
+      return { toolCallId, toolName: 'get_event_log', success: false, output: '', error: `Invalid severity: "${severity}". Must be one of: info, warn, error.`, durationMs: Date.now() - startTime };
+    }
+  }
+
+  // Optional category filter
+  const category = typeof args.category === 'string' ? args.category : null;
+  if (category) {
+    if (['connection', 'reconnect', 'node'].includes(category)) {
+      entries = entries.filter(e => e.category === category);
+    } else {
+      return { toolCallId, toolName: 'get_event_log', success: false, output: '', error: `Invalid category: "${category}". Must be one of: connection, reconnect, node.`, durationMs: Date.now() - startTime };
+    }
+  }
+
+  // Limit (default 50, max 200)
+  const limit = Math.min(Math.max(Number(args.limit) || 50, 1), 200);
+  entries = entries.slice(-limit);
+
+  if (entries.length === 0) {
+    return { toolCallId, toolName: 'get_event_log', success: true, output: 'No events matching the filter criteria.', durationMs: Date.now() - startTime };
+  }
+
+  const formatted = entries.map(e => ({
+    id: e.id,
+    time: new Date(e.timestamp).toISOString(),
+    severity: e.severity,
+    category: e.category,
+    nodeId: e.nodeId ?? null,
+    title: e.title,
+    detail: e.detail ?? null,
+    source: e.source,
+  }));
+
+  const raw = JSON.stringify(formatted, null, 2);
+  const { text: output, truncated } = truncateOutput(raw);
+  return { toolCallId, toolName: 'get_event_log', success: true, output, durationMs: Date.now() - startTime, truncated };
+}
+
+function execGetTransferStatus(
+  args: Record<string, unknown>,
+  startTime: number,
+  toolCallId: string,
+): AiToolResult {
+  const { transfers } = useTransferStore.getState();
+  let items = Array.from(transfers.values());
+
+  // Optional node filter
+  const nodeId = typeof args.node_id === 'string' ? args.node_id.trim() : null;
+  if (nodeId) {
+    items = items.filter(t => t.nodeId === nodeId);
+  }
+
+  // Optional state filter
+  const stateFilter = typeof args.state === 'string' ? args.state : null;
+  if (stateFilter) {
+    if (['pending', 'active', 'paused', 'completed', 'cancelled', 'error'].includes(stateFilter)) {
+      items = items.filter(t => t.state === stateFilter);
+    } else {
+      return { toolCallId, toolName: 'get_transfer_status', success: false, output: '', error: `Invalid state: "${stateFilter}". Must be one of: pending, active, paused, completed, cancelled, error.`, durationMs: Date.now() - startTime };
+    }
+  }
+
+  if (items.length === 0) {
+    return { toolCallId, toolName: 'get_transfer_status', success: true, output: 'No transfers matching the filter criteria.', durationMs: Date.now() - startTime };
+  }
+
+  const now = Date.now();
+  const formatted = items.map(t => {
+    const progress = t.size > 0 ? Math.round((t.transferred / t.size) * 100) : 0;
+    const elapsedMs = (t.endTime ?? now) - t.startTime;
+    const elapsedSecs = Math.round(elapsedMs / 1000);
+    return {
+      id: t.id,
+      name: t.name,
+      direction: t.direction,
+      size: t.size,
+      transferred: t.transferred,
+      progress: `${progress}%`,
+      state: t.state,
+      error: t.error ?? null,
+      elapsedSecs,
+    };
+  });
+
+  const raw = JSON.stringify(formatted, null, 2);
+  const { text: output, truncated } = truncateOutput(raw);
+  return { toolCallId, toolName: 'get_transfer_status', success: true, output, durationMs: Date.now() - startTime, truncated };
+}
+
+function execGetRecordingStatus(startTime: number, toolCallId: string): AiToolResult {
+  const { recordings, recordingTicks } = useRecordingStore.getState();
+
+  if (recordings.size === 0) {
+    return { toolCallId, toolName: 'get_recording_status', success: true, output: 'No active recordings.', durationMs: Date.now() - startTime };
+  }
+
+  const formatted: { sessionId: string; label: string; terminalType: string; state: string; elapsedSecs: number; eventCount: number }[] = [];
+  recordings.forEach((entry, sessionId) => {
+    const tick = recordingTicks.get(sessionId);
+    formatted.push({
+      sessionId,
+      label: entry.meta.label ?? sessionId,
+      terminalType: entry.meta.terminalType ?? 'unknown',
+      state: entry.recorder.getState(),
+      elapsedSecs: tick ? Math.round(tick.elapsed / 1000) : 0,
+      eventCount: tick?.eventCount ?? 0,
+    });
+  });
+
+  return { toolCallId, toolName: 'get_recording_status', success: true, output: truncateOutput(JSON.stringify(formatted, null, 2)).text, durationMs: Date.now() - startTime };
+}
+
+function execGetBroadcastStatus(startTime: number, toolCallId: string): AiToolResult {
+  const { enabled, targets } = useBroadcastStore.getState();
+  const result = {
+    enabled,
+    targetCount: targets.size,
+    targets: Array.from(targets),
+  };
+  return { toolCallId, toolName: 'get_broadcast_status', success: true, output: JSON.stringify(result, null, 2), durationMs: Date.now() - startTime };
+}
+
+function execGetPluginDetails(
+  args: Record<string, unknown>,
+  startTime: number,
+  toolCallId: string,
+): AiToolResult {
+  const { plugins, pluginLogs } = usePluginStore.getState();
+  const pluginId = typeof args.plugin_id === 'string' ? args.plugin_id.trim() : null;
+
+  if (pluginId) {
+    // Single plugin detail mode
+    const info = plugins.get(pluginId);
+    if (!info) {
+      return { toolCallId, toolName: 'get_plugin_details', success: false, output: '', error: `Plugin not found: ${pluginId}`, durationMs: Date.now() - startTime };
+    }
+    const logs = (pluginLogs.get(pluginId) ?? []).slice(-20).map(l => ({
+      time: new Date(l.timestamp).toISOString(),
+      level: l.level,
+      message: l.message,
+    }));
+    const detail = {
+      id: pluginId,
+      name: info.manifest?.name ?? pluginId,
+      version: info.manifest?.version ?? 'unknown',
+      description: info.manifest?.description ?? null,
+      state: info.state,
+      error: info.error ?? null,
+      recentLogs: logs,
+    };
+    const raw = JSON.stringify(detail, null, 2);
+    const { text: output, truncated } = truncateOutput(raw);
+    return { toolCallId, toolName: 'get_plugin_details', success: true, output, durationMs: Date.now() - startTime, truncated };
+  }
+
+  // Summary of all plugins
+  const summary: { id: string; name: string; version: string; state: string; hasError: boolean; errorCount: number }[] = [];
+  plugins.forEach((p, id) => {
+    const logs = pluginLogs.get(id) ?? [];
+    const errorCount = logs.filter(l => l.level === 'error').length;
+    summary.push({
+      id,
+      name: p.manifest?.name ?? id,
+      version: p.manifest?.version ?? 'unknown',
+      state: p.state,
+      hasError: !!p.error,
+      errorCount,
+    });
+  });
+
+  if (summary.length === 0) {
+    return { toolCallId, toolName: 'get_plugin_details', success: true, output: 'No plugins installed.', durationMs: Date.now() - startTime };
+  }
+
+  return { toolCallId, toolName: 'get_plugin_details', success: true, output: truncateOutput(JSON.stringify(summary, null, 2)).text, durationMs: Date.now() - startTime };
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// SSH Environment & Topology Tools
+// ═══════════════════════════════════════════════════════════════════════════
+
+async function execGetSshEnvironment(startTime: number, toolCallId: string): Promise<AiToolResult> {
+  const timeout = new Promise<never>((_, reject) => setTimeout(() => reject(new Error('SSH environment query timed out (10s)')), 10_000));
+  const [configHosts, sshKeys, agentAvailable] = await Promise.race([
+    Promise.all([
+      api.listSshConfigHosts(),
+      api.checkSshKeys(),
+      api.isAgentAvailable(),
+    ]),
+    timeout,
+  ]);
+
+  // Sanitize: only expose basenames of key paths, not full filesystem paths
+  const result = {
+    configHosts: configHosts.map(h => ({
+      alias: h.alias,
+      hostname: h.hostname,
+      user: h.user,
+      port: h.port,
+      identityFile: h.identity_file ? h.identity_file.split('/').pop() ?? h.identity_file : null,
+    })),
+    sshKeys: sshKeys.map(k => ({
+      name: k.name,
+      keyType: k.key_type,
+    })),
+    agentAvailable,
+  };
+
+  const raw = JSON.stringify(result, null, 2);
+  const { text: output, truncated } = truncateOutput(raw);
+  return { toolCallId, toolName: 'get_ssh_environment', success: true, output, durationMs: Date.now() - startTime, truncated };
+}
+
+async function execGetTopology(startTime: number, toolCallId: string): Promise<AiToolResult> {
+  const timeout = new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Topology query timed out (10s)')), 10_000));
+  const [nodes, edges] = await Promise.race([
+    Promise.all([
+      api.getTopologyNodes(),
+      api.getTopologyEdges(),
+    ]),
+    timeout,
+  ]);
+
+  const result = {
+    nodes: nodes.map(n => ({
+      id: n.id,
+      displayName: n.displayName ?? null,
+      host: n.host,
+      port: n.port,
+      username: n.username,
+      isLocal: n.isLocal,
+      tags: n.tags ?? [],
+    })),
+    edges: edges.map(e => ({
+      from: e.from,
+      to: e.to,
+      cost: e.cost,
+    })),
+  };
+
+  if (result.nodes.length === 0) {
+    return { toolCallId, toolName: 'get_topology', success: true, output: 'No topology nodes. Save some SSH connections first.', durationMs: Date.now() - startTime };
+  }
+
+  const raw = JSON.stringify(result, null, 2);
+  const { text: output, truncated } = truncateOutput(raw);
+  return { toolCallId, toolName: 'get_topology', success: true, output, durationMs: Date.now() - startTime, truncated };
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// RAG Document Search
+// ═══════════════════════════════════════════════════════════════════════════
+
+async function execSearchDocs(args: Record<string, unknown>, startTime: number, toolCallId: string): Promise<AiToolResult> {
+  const query = typeof args.query === 'string' ? args.query.trim().slice(0, 500) : '';
+  if (!query) {
+    return { toolCallId, toolName: 'search_docs', success: false, output: '', error: 'Missing required parameter: query', durationMs: Date.now() - startTime };
+  }
+
+  const topK = typeof args.top_k === 'number' ? Math.min(Math.max(1, Math.round(args.top_k)), 10) : 5;
+
+  // Attempt hybrid search with embedding vector (same pattern as auto-inject RAG)
+  let queryVector: number[] | undefined;
+  try {
+    const aiSettings = useSettingsStore.getState().settings.ai;
+    const embCfg = aiSettings.embeddingConfig;
+    const embProviderId = embCfg?.providerId || aiSettings.activeProviderId;
+    const embProviderConfig = aiSettings.providers.find((p: { id: string }) => p.id === embProviderId);
+    const embModel = embCfg?.model || embProviderConfig?.defaultModel;
+    if (embProviderConfig && embModel) {
+      const embProvider = getProvider(embProviderConfig.type);
+      if (embProvider?.embedTexts) {
+        let embApiKey = '';
+        try { embApiKey = (await api.getAiProviderApiKey(embProviderConfig.id)) ?? ''; } catch { /* Ollama */ }
+        const vectors = await Promise.race([
+          embProvider.embedTexts({ baseUrl: embProviderConfig.baseUrl, apiKey: embApiKey, model: embModel }, [query]),
+          new Promise<never>((_, reject) => setTimeout(() => reject(new Error('embed timeout')), 3000)),
+        ]);
+        if (vectors.length > 0) queryVector = vectors[0];
+      }
+    }
+  } catch {
+    // Embedding failed — fall back to BM25 only
+  }
+
+  const results = await ragSearch({ query, collectionIds: [], queryVector, topK });
+  if (results.length === 0) {
+    return { toolCallId, toolName: 'search_docs', success: true, output: 'No matching documents found. The user may not have imported any operations documentation yet.', durationMs: Date.now() - startTime };
+  }
+
+  const formatted = results.map((r: typeof results[number], i: number) => {
+    const header = `[${i + 1}] ${r.docTitle}${r.sectionPath ? ` > ${r.sectionPath}` : ''} (score: ${r.score.toFixed(3)})`;
+    return `${header}\n${r.content}`;
+  }).join('\n\n---\n\n');
+
+  const { text: output, truncated } = truncateOutput(formatted);
+  return { toolCallId, toolName: 'search_docs', success: true, output, durationMs: Date.now() - startTime, truncated };
+}
