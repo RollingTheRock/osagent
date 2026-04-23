@@ -42,7 +42,7 @@ import {
 import { buildTestConnectionRequest } from '../../lib/testConnectionRequest';
 import { AddJumpServerDialog } from './AddJumpServerDialog';
 import { HostKeyConfirmDialog } from './HostKeyConfirmDialog';
-import { Plus, Trash2, Key, Lock, ChevronDown, ChevronRight, Info } from 'lucide-react';
+import { Plus, Trash2, Key, Lock, ChevronDown, ChevronRight, Info, Loader2, Plug, Zap } from 'lucide-react';
 import { useSessionTreeStore } from '../../store/sessionTreeStore';
 import { useToast } from '../../hooks/useToast';
 import {
@@ -734,15 +734,15 @@ export const NewConnectionModal = () => {
         toggleModal('newConnection', open);
       }}>
         <DialogContent
-          className="max-h-[90vh] flex flex-col overflow-hidden"
+          className="max-h-[90vh] flex flex-col overflow-hidden sm:max-w-[650px]"
           aria-describedby="new-connection-description"
           onKeyDown={handleFormKeyDown}
           onCompositionStart={() => { isComposingRef.current = true; }}
           onCompositionEnd={() => { isComposingRef.current = false; }}
         >
-          <DialogHeader className="shrink-0">
-            <DialogTitle>{t('modals.new_connection.title')}</DialogTitle>
-            <DialogDescription id="new-connection-description">
+          <DialogHeader className="shrink-0 pb-4 border-b border-theme-border">
+            <DialogTitle className="text-lg font-semibold">{t('modals.new_connection.title')}</DialogTitle>
+            <DialogDescription id="new-connection-description" className="text-sm text-theme-text-muted">
               {t('modals.new_connection.description')}
             </DialogDescription>
           </DialogHeader>
@@ -1134,17 +1134,44 @@ export const NewConnectionModal = () => {
         </div>
         </div>
    
-        <DialogFooter className="shrink-0">
-           <Button variant="ghost" onClick={() => toggleModal('newConnection', false)}>{t('modals.new_connection.cancel')}</Button>
+        <DialogFooter className="shrink-0 pt-4 border-t border-theme-border gap-2">
+           <Button variant="ghost" onClick={() => toggleModal('newConnection', false)} className="h-9">
+             {t('modals.new_connection.cancel')}
+           </Button>
            <Button
               variant="outline"
               onClick={handleTestConnection}
               disabled={loading || testing || !canConnect()}
+              className="h-9 gap-2"
            >
-              {testing ? t('modals.new_connection.testing') : t('modals.new_connection.test')}
+              {testing ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  {t('modals.new_connection.testing')}
+                </>
+              ) : (
+                <>
+                  <Zap className="h-4 w-4" />
+                  {t('modals.new_connection.test')}
+                </>
+              )}
            </Button>
-           <Button onClick={handleConnect} disabled={loading || testing || !canConnect()}>
-              {loading ? t('modals.new_connection.connecting') : t('modals.new_connection.connect')}
+           <Button 
+             onClick={handleConnect} 
+             disabled={loading || testing || !canConnect()}
+             className="h-9 gap-2"
+           >
+              {loading ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  {t('modals.new_connection.connecting')}
+                </>
+              ) : (
+                <>
+                  <Plug className="h-4 w-4" />
+                  {t('modals.new_connection.connect')}
+                </>
+              )}
            </Button>
         </DialogFooter>
       </DialogContent>

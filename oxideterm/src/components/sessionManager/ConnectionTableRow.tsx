@@ -21,6 +21,7 @@ import {
   ContextMenuTrigger,
   ContextMenuSeparator,
 } from '../ui/context-menu';
+import { OsIcon, OsTypeBadge } from '../../lib/osIcons';
 import type { ConnectionInfo } from '../../types';
 
 type ConnectionTableRowProps = {
@@ -101,7 +102,6 @@ export const ConnectionTableRow = ({
           )}
           onDoubleClick={() => onConnect(conn.id)}
         >
-      {/* Color indicator */}
       {conn.color && (
         <div
           className="absolute left-0 top-0 bottom-0 w-1 rounded-l"
@@ -109,7 +109,6 @@ export const ConnectionTableRow = ({
         />
       )}
 
-      {/* Checkbox */}
       <div className="w-8 flex items-center justify-center shrink-0">
         <Checkbox
           checked={isSelected}
@@ -117,42 +116,41 @@ export const ConnectionTableRow = ({
         />
       </div>
 
-      {/* Name */}
-      <div className="w-[140px] min-w-[100px] flex-1 truncate font-medium pl-1">
-        {conn.name}
+      <div className="w-[180px] min-w-[140px] flex-1 flex items-center gap-2 pl-1">
+        <OsIcon 
+          osType={conn.os_type} 
+          osName={conn.os_version} 
+          size="sm" 
+          variant="filled"
+          className="shrink-0"
+        />
+        <span className="truncate font-medium">{conn.name}</span>
       </div>
 
-      {/* Host */}
-      <div className="w-[130px] shrink-0 truncate text-theme-text-muted font-mono text-xs">
+      <div className="w-[120px] shrink-0 truncate text-theme-text-muted font-mono text-xs">
         {conn.host}
       </div>
 
-      {/* Port */}
       <div className="w-[50px] shrink-0 text-theme-text-muted font-mono text-xs">
         {conn.port}
       </div>
 
-      {/* Username */}
-      <div className="w-[90px] shrink-0 truncate text-theme-text-muted text-xs">
+      <div className="w-[80px] shrink-0 truncate text-theme-text-muted text-xs">
         {conn.username}
       </div>
 
-      {/* Auth */}
-      <div className="w-[72px] shrink-0">
+      <div className="w-[68px] shrink-0">
         <AuthBadge authType={conn.auth_type} />
       </div>
 
-      {/* Group */}
-      <div className="w-[100px] shrink-0 truncate text-theme-text-muted text-xs">
+      <div className="w-[90px] shrink-0 truncate text-theme-text-muted text-xs">
         {conn.group || '—'}
       </div>
 
-      {/* Last used */}
-      <div className="w-[90px] shrink-0 text-theme-text-muted text-xs">
+      <div className="w-[80px] shrink-0 text-theme-text-muted text-xs">
         {formatLastUsed(conn.last_used_at, t)}
       </div>
 
-      {/* Actions */}
       <div className="w-[84px] shrink-0 flex items-center justify-end gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity sticky right-0 bg-theme-bg group-hover:bg-theme-bg-hover">
         <Tooltip>
           <TooltipTrigger asChild>

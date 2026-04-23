@@ -4,7 +4,6 @@
 import React, { useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { 
-  Server, 
   Terminal, 
   FolderOpen, 
   GitFork, 
@@ -16,6 +15,7 @@ import {
 import { useAppStore } from '../../store/appStore';
 import { Button } from '../ui/button';
 import { cn } from '../../lib/utils';
+import { OsIcon, OsTypeBadge } from '../../lib/osIcons';
 import { SshConnectionInfo, SshConnectionState } from '../../types';
 import { useTabBgActive } from '../../hooks/useTabBackground';
 import { useSettingsStore } from '../../store/settingsStore';
@@ -87,14 +87,28 @@ const ConnectionCard: React.FC<{
     )}>
       {/* Header: Host Info and State */}
       <div className="flex items-start justify-between">
-        <div className="flex items-center gap-2">
-          <Server className={cn("h-5 w-5", isActive ? "text-green-400" : isIdle ? "text-amber-400" : "text-theme-text-muted")} />
-          <div>
-            <div className="font-medium text-sm">
+        <div className="flex items-center gap-3">
+          <OsIcon 
+            osType={connection.remoteEnv?.osType} 
+            osName={connection.remoteEnv?.osVersion}
+            size="lg"
+            variant="filled"
+            className="shrink-0"
+          />
+          <div className="min-w-0">
+            <div className="font-medium text-sm truncate">
               {connection.username}@{connection.host}:{connection.port}
             </div>
-            <div className={cn("text-xs", stateColor)}>
-              {stateText}
+            <div className="flex items-center gap-2 mt-0.5">
+              <span className={cn("text-xs", stateColor)}>{stateText}</span>
+              {connection.remoteEnv?.osType && (
+                <OsTypeBadge 
+                  osType={connection.remoteEnv.osType} 
+                  osName={connection.remoteEnv.osVersion}
+                  size="sm"
+                  variant="subtle"
+                />
+              )}
             </div>
           </div>
         </div>
@@ -220,7 +234,9 @@ export const ConnectionsPanel: React.FC = () => {
       <div className="flex-1 overflow-y-auto p-6">
         {connectionList.length === 0 ? (
           <div className="text-center text-theme-text-muted py-16">
-            <Server className="h-16 w-16 mx-auto mb-4 opacity-30" />
+            <div className="w-16 h-16 mx-auto mb-4 rounded-xl bg-theme-bg-panel border border-theme-border flex items-center justify-center opacity-50">
+              <Terminal className="h-8 w-8" />
+            </div>
             <p className="text-lg">{t('connections.panel.no_connections')}</p>
             <p className="text-sm mt-2 opacity-70">{t('connections.panel.no_connections_hint')}</p>
           </div>
