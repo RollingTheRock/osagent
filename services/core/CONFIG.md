@@ -11,7 +11,7 @@
 
 ## 2) LLM 相关配置
 
-- `KIMI_MODEL`（默认：`kimi-k2.5`）
+- `KIMI_MODEL`（默认：`moonshot-v1-auto`）
   - 推荐：`moonshot-v1-auto`
 - `KIMI_BASE_URL`（默认：`https://api.moonshot.cn/v1`）
 - `KIMI_MAX_CONCURRENT`（默认：`4`）
@@ -103,4 +103,3 @@ env \
   PYTHONPATH=services/core/src \
   python3 -m osagent_core.main --host 127.0.0.1 --port 18080
 ```
-

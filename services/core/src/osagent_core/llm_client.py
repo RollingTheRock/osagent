@@ -27,7 +27,7 @@ class LLMClient:
         self.base_url = base_url or os.getenv(
             "KIMI_BASE_URL", "https://api.moonshot.cn/v1"
         )
-        self.model = os.getenv("KIMI_MODEL", "kimi-k2.5")
+        self.model = os.getenv("KIMI_MODEL", "moonshot-v1-auto")
         self.max_concurrent = max(1, int(os.getenv("KIMI_MAX_CONCURRENT", "4")))
         self.acquire_timeout_seconds = max(
             1.0, float(os.getenv("KIMI_ACQUIRE_TIMEOUT_SECONDS", "20"))
