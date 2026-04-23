@@ -40,7 +40,6 @@
     "loading_registry": "正在載入外掛倉庫...",
     "registry_empty": "倉庫中暫無可用外掛。",
     "no_search_results": "沒有符合的外掛。",
-
     "url_install_title": "從 URL 安裝",
     "url_install_desc": "貼上外掛 ZIP 套件或 GitHub 儲存庫的連結以直接安裝。",
     "url_placeholder": "https://example.com/plugin.zip",

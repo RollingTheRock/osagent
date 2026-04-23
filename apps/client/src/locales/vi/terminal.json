@@ -39,9 +39,9 @@
       "no_matches_in_history": "Không tìm thấy kết quả trong lịch sử phiên"
     },
     "ai": {
-      "title": "OxideSens",
+      "title": "Agent",
       "api_key_required": "Cần API Key",
-      "api_key_hint": "Cấu hình API key của bạn trong Cài đặt → AI để sử dụng tính năng này.",
+      "api_key_hint": "Cấu hình API key của bạn trong Cài đặt → Agent để sử dụng tính năng này.",
       "context": "Ngữ cảnh:",
       "context_selection": "Đã chọn",
       "context_visible": "Hiện tại",

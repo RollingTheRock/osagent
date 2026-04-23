@@ -17,11 +17,6 @@
       "actions": "操作",
       "no_forwards": "无活动端口转发"
     },
-    "type": {
-      "local": "本地",
-      "remote": "远程",
-      "dynamic": "动态"
-    },
     "status": {
       "active": "活动",
       "stopped": "已停止",

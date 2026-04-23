@@ -1,4 +1,4 @@
-// Copyright (C) 2026 AnalyseDeCircuit
+// Copyright (C) 2026 RollingTheRock
 // SPDX-License-Identifier: GPL-3.0-only
 
 /**
@@ -33,14 +33,14 @@ import type { HighlightRule } from '../types';
 const SETTINGS_VERSION = 2;
 
 /** localStorage key */
-const STORAGE_KEY = 'oxide-settings-v2';
+const STORAGE_KEY = 'osagent-settings-v2';
 
 /** Legacy localStorage keys to clean up */
 const LEGACY_KEYS = [
   'oxide-settings',
-  'oxide-ui-state',
-  'oxide-tree-expanded',
-  'oxide-focused-node',
+  'osagent-ui-state',
+  'osagent-tree-expanded',
+  'osagent-focused-node',
 ] as const;
 
 const DEFAULT_TERMINAL_SCROLLBACK = 3000;
@@ -1553,7 +1553,7 @@ type OxidePartialSettingsSnapshot = Omit<
 };
 
 type OxideSectionedSettingsEnvelope = {
-  format: 'oxide-settings-sections-v1';
+  format: 'osagent-settings-sections-v1';
   version: 1;
   sectionIds: OxideAppSettingsSectionId[];
   settings: OxidePartialSettingsSnapshot;
@@ -1565,7 +1565,7 @@ type ParsedImportedSettingsSnapshot = {
   settings: OxidePartialSettingsSnapshot;
 };
 
-const OXIDE_APP_SETTINGS_ENVELOPE_FORMAT = 'oxide-settings-sections-v1';
+const OXIDE_APP_SETTINGS_ENVELOPE_FORMAT = 'osagent-settings-sections-v1';
 const DEFAULT_OXIDE_APP_SETTINGS_EXPORT_SECTIONS: OxideAppSettingsSectionId[] = [
   'general',
   'terminalAppearance',
@@ -1846,7 +1846,7 @@ export function exportOxideAppSettingsSnapshot(options?: ExportOxideAppSettingsO
     const envelope = buildOxideSectionedSettingsSnapshot(useSettingsStore.getState().settings, options);
     return envelope ? JSON.stringify(envelope) : null;
   } catch (error) {
-    console.error('[SettingsStore] Failed to serialize .oxide settings snapshot:', error);
+    console.error('[SettingsStore] Failed to serialize .osagent settings snapshot:', error);
     return null;
   }
 }

@@ -60,10 +60,6 @@
       "move_to_group": "移動到群組",
       "add_tags": "新增標籤"
     },
-    "tags": {
-      "add_tag": "新增標籤...",
-      "remove_tag": "移除標籤 \"{{tag}}\""
-    },
     "toast": {
       "connection_deleted": "連線已刪除",
       "connections_deleted": "已刪除 {{count}} 個連線",

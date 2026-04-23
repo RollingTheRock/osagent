@@ -215,13 +215,13 @@
       "cancel": "취소",
       "preview": "미리보기",
       "previewing": "로딩 중...",
-        "stage_parsing": "파일 분석 중...",
-        "stage_decrypting": "복호화 중...",
-        "stage_analyzing": "가져오기 미리보기 분석 중...",
-        "stage_preparing": "가져오기 준비 중...",
-        "stage_applying": "변경 사항 적용 중...",
-        "stage_saving": "가져온 데이터 저장 중...",
-        "stage_done": "완료!",
+      "stage_parsing": "파일 분석 중...",
+      "stage_decrypting": "복호화 중...",
+      "stage_analyzing": "가져오기 미리보기 분석 중...",
+      "stage_preparing": "가져오기 준비 중...",
+      "stage_applying": "변경 사항 적용 중...",
+      "stage_saving": "가져온 데이터 저장 중...",
+      "stage_done": "완료!",
       "preview_title": "가져오기 미리보기",
       "preview_total": "{{count}}개 연결이 가져와집니다",
       "preview_unchanged": "✓ {{count}}개 연결이 그대로 가져와집니다:",
@@ -277,15 +277,6 @@
       "error_password": "비밀번호가 잘못되어 파일을 복호화할 수 없습니다",
       "error_tampered": "파일 검증 실패, 데이터가 변조되었을 수 있습니다",
       "error_enter_password": "복호화 비밀번호를 입력하세요"
-    },
-    "reconnect": {
-      "title": "세션 재연결",
-      "description": "재연결하려면 비밀번호를 입력하세요",
-      "password": "비밀번호",
-      "password_placeholder": "SSH 비밀번호 입력",
-      "cancel": "취소",
-      "reconnect": "재연결",
-      "connecting": "연결 중..."
     },
     "host_key": {
       "title_unknown": "알 수 없는 호스트 키",
@@ -447,168 +438,6 @@
       "connecting": "연결 중...",
       "connect_failed": "연결 실패",
       "save_failed": "연결 저장 실패"
-    },
-    "settings": {
-      "title": "설정",
-      "description": "애플리케이션 구성 설정.",
-      "tabs": {
-        "terminal": "터미널 (디버그)",
-        "sftp": "SFTP 전송",
-        "appearance": "외관",
-        "connections": "연결",
-        "ssh": "SSH 키",
-        "ai": "OxideSens"
-      },
-      "terminal": {
-        "title": "터미널 설정",
-        "description": "터미널의 외관과 동작을 구성합니다.",
-        "font_family": "글꼴",
-        "custom_font": "사용자 지정...",
-        "custom_font_stack": "사용자 지정 글꼴 스택",
-        "custom_font_stack_hint": "우선 순위에 따라 글꼴 이름을 쉼표로 구분하여 입력",
-        "font_preview": "글꼴 미리보기",
-        "font_size": "글꼴 크기",
-        "line_height": "줄 높이",
-        "scrollback": "스크롤백 줄 (프론트엔드)",
-        "renderer": "렌더러",
-        "renderer_auto": "자동 (WebGL 선호)",
-        "renderer_webgl": "WebGL",
-        "renderer_canvas": "Canvas",
-        "renderer_hint": "Windows에서는 더 나은 안정성을 위해 Canvas를 권장합니다. 적용하려면 재시작이 필요합니다.",
-        "cursor_style": "커서 스타일",
-        "cursor_block": "블록",
-        "cursor_underline": "밑줄",
-        "cursor_bar": "바",
-        "cursor_blink": "커서 깜박임"
-      },
-      "buffer": {
-        "title": "버퍼 관리",
-        "description": "재연결과 검색을 위한 백엔드 스크롤 버퍼를 구성합니다.",
-        "max_lines": "최대 버퍼 줄",
-        "lines_hint": "제한에 도달하면 오래된 줄이 자동으로 삭제됩니다.",
-        "new_sessions_only": "변경 사항은 새 세션에만 적용됩니다.",
-        "save_hint": "버퍼 내용은 세션이 활성 상태인 동안 검색을 위해 메모리에 유지됩니다."
-      },
-      "appearance": {
-        "title": "외관",
-        "description": "UI 및 레이아웃 기본 설정.",
-        "theme": "테마",
-        "sidebar_collapse": "기본적으로 사이드바 접기"
-      },
-      "connections": {
-        "title": "연결 기본값",
-        "description": "새 연결의 기본 설정.",
-        "default_username": "기본 사용자명",
-        "default_port": "기본 포트",
-        "groups": {
-          "title": "그룹",
-          "description": "연결 그룹 관리.",
-          "new_placeholder": "새 그룹 이름...",
-          "add": "추가"
-        },
-        "ssh_config": {
-          "title": "SSH Config에서 가져오기",
-          "description": "~/.ssh/config에서 호스트 검색.",
-          "no_hosts": "~/.ssh/config에서 호스트를 찾을 수 없음",
-          "import": "가져오기"
-        }
-      },
-      "ssh_keys": {
-        "title": "SSH 키",
-        "description": "~/.ssh/에서 감지된 로컬 SSH 키 관리",
-        "encrypted": "암호화됨",
-        "no_keys": "기본 위치에서 키를 찾을 수 없습니다."
-      },
-      "ai": {
-        "title": "OxideSens",
-        "description": "자체 API로 인라인 OxideSens를 구성합니다.",
-        "enable": {
-          "title": "AI 기능 활성화",
-          "shortcut_windows": "터미널에서 Ctrl+Shift+I를 눌러 AI 패널 열기",
-          "shortcut_mac": "터미널에서 Ctrl+I / Cmd+I를 눌러 AI 패널 열기"
-        },
-        "privacy": {
-          "title": "🔒 개인정보 알림",
-          "local_requests": "모든 AI 요청은 로컬 컴퓨터에서 시작됩니다",
-          "no_server": "중간 서버가 사용되지 않습니다",
-          "context_only": "선택한 컨텍스트만 API로 전송됩니다",
-          "keychain": "API 키는 시스템 키체인에 안전하게 저장됩니다"
-        },
-        "config": {
-          "title": "API 구성",
-          "description": "OpenAI 호환 엔드포인트 설정.",
-          "base_url": "기본 URL",
-          "base_url_placeholder": "https://api.openai.com/v1",
-          "base_url_hint": "OpenAI, Ollama, OneAPI 또는 호환 엔드포인트와 작동합니다.",
-          "model": "모델",
-          "model_placeholder": "gpt-4o-mini",
-          "model_hint": "모델 식별자 (예: gpt-4o-mini, deepseek-chat, llama3.2).",
-          "api_key": "API 키",
-          "api_key_configured": "키체인에 API 키 구성됨",
-          "api_key_remove_confirm": "키체인에서 API 키를 제거하시겠습니까?",
-          "api_key_placeholder": "sk-...",
-          "api_key_hint": "시스템 키체인에 저장되며, 디스크에 저장되지 않습니다.",
-          "save": "저장",
-          "saving": "저장 중..."
-        },
-        "context": {
-          "title": "컨텍스트 제한",
-          "description": "AI로 전송되는 컨텍스트 양을 제어합니다.",
-          "max_chars": "최대 문자 수",
-          "visible_lines": "표시되는 줄",
-          "token_hint": "토큰 추정치는 대략적입니다 (영어의 경우 1 토큰 ≈ 4자).",
-          "chars_2000": "2,000자 (~500 토큰)",
-          "chars_4000": "4,000자 (~1,000 토큰)",
-          "chars_8000": "8,000자 (~2,000 토큰)",
-          "chars_16000": "16,000자 (~4,000 토큰)",
-          "chars_32000": "32,000자 (~8,000 토큰)",
-          "lines_50": "50줄",
-          "lines_100": "100줄",
-          "lines_120": "120줄",
-          "lines_200": "200줄"
-        },
-        "confirm": {
-          "title": "AI 기능 활성화",
-          "intro": "AI 기능을 활성화하기 전에 다음을 이해했는지 확인하세요:",
-          "point_local": "모든 AI 요청은 <strong>로컬 컴퓨터에서</strong> 시작됩니다",
-          "point_no_server": "osagent Client에서 <strong>중간 서버가 사용되지 않습니다</strong>",
-          "point_context": "구성된 API로 <strong>선택한 컨텍스트만</strong> 전송됩니다",
-          "point_responsibility": "API 제공자의 데이터 정책에 대한 책임은 사용자에게 있습니다",
-          "cancel": "취소",
-          "confirm": "이해했습니다, AI 활성화"
-        }
-      },
-      "sftp": {
-        "title": "SFTP 전송 설정",
-        "description": "파일 전송 동작 및 성능을 구성합니다.",
-        "concurrent": {
-          "title": "최대 동시 전송 수",
-          "hint": "동시에 전송되는 최대 파일 수. 높은 값은 처리량을 향상시킬 수 있지만 메모리 사용량이 증가합니다.",
-          "transfer_count_one": "{{count}}개 전송",
-          "transfer_count_other": "{{count}}개 전송"
-        },
-        "bandwidth": {
-          "enable": "대역폭 제한 활성화",
-          "limit": "속도 제한 (KB/s)",
-          "hint": "무제한은 0으로 설정. 일반적인 값: 1024 (1 MB/s), 5120 (5 MB/s), 10240 (10 MB/s)."
-        },
-        "conflict": {
-          "title": "기본 충돌 동작",
-          "hint": "대상에 같은 이름의 파일이 이미 있을 때 수행할 작업.",
-          "ask": "매번 묻기",
-          "overwrite": "항상 덮어쓰기",
-          "skip": "항상 건너뛰기",
-          "rename": "둘 다 유지 (이름 변경)"
-        }
-      },
-      "errors": {
-        "create_group_failed": "그룹 생성 실패: {{error}}",
-        "delete_group_failed": "그룹 삭제 실패: {{error}}",
-        "import_host_success": "\"{{name}}\"을(를) 저장된 연결로 가져오기 성공!",
-        "import_host_failed": "호스트 가져오기 실패: {{error}}",
-        "save_api_key_failed": "API 키 저장 실패: {{error}}",
-        "remove_api_key_failed": "API 키 제거 실패: {{error}}"
-      }
     }
   }
 }

@@ -39,9 +39,9 @@
       "no_matches_in_history": "No matches found in session history"
     },
     "ai": {
-      "title": "OxideSens",
+      "title": "Agent",
       "api_key_required": "API Key Required",
-      "api_key_hint": "Configure your API key in Settings → AI to use this feature.",
+      "api_key_hint": "Configure your API key in Settings → Agent to use this feature.",
       "context": "Context:",
       "context_selection": "Selection",
       "context_visible": "Visible",

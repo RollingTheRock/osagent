@@ -17,11 +17,6 @@
       "actions": "Actions",
       "no_forwards": "Aucun transfert de port actif"
     },
-    "type": {
-      "local": "local",
-      "remote": "distant",
-      "dynamic": "dynamique"
-    },
     "status": {
       "active": "actif",
       "stopped": "arrêté",

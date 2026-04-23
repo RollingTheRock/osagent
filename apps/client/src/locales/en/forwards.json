@@ -17,11 +17,6 @@
       "actions": "Actions",
       "no_forwards": "No active port forwards"
     },
-    "type": {
-      "local": "local",
-      "remote": "remote",
-      "dynamic": "dynamic"
-    },
     "status": {
       "active": "active",
       "stopped": "stopped",

@@ -1,4 +1,4 @@
-// Copyright (C) 2026 AnalyseDeCircuit
+// Copyright (C) 2026 RollingTheRock
 // SPDX-License-Identifier: GPL-3.0-only
 
 /** 行数阈值：超过此行数才触发确认 */

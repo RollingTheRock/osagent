@@ -17,11 +17,6 @@
       "actions": "Ações",
       "no_forwards": "Nenhum encaminhamento de porta ativo"
     },
-    "type": {
-      "local": "Local",
-      "remote": "Remoto",
-      "dynamic": "Dinâmico"
-    },
     "status": {
       "active": "Ativo",
       "stopped": "Parado",

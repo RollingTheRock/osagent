@@ -13,10 +13,6 @@
       "selection_copy": "Bei Auswahl kopieren",
       "paste_protection": "Einfügeschutz"
     },
-    "sidebar_ui": {
-      "title": "Seitenleisten-Oberfläche",
-      "width": "Breite"
-    },
     "toast": {
       "renderer_changed": "Renderer geändert",
       "renderer_changed_desc": "Terminal-Renderer auf {{renderer}} umgestellt. Neue Terminals verwenden diesen Renderer, bestehende sind nicht betroffen."

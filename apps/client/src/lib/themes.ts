@@ -1,4 +1,4 @@
-// Copyright (C) 2026 AnalyseDeCircuit
+// Copyright (C) 2026 RollingTheRock
 // SPDX-License-Identifier: GPL-3.0-only
 
 import { ITheme } from '@xterm/xterm';
@@ -49,7 +49,7 @@ export type CustomTheme = {
 };
 
 /** localStorage key for custom themes */
-const CUSTOM_THEMES_KEY = 'oxide-custom-themes';
+const CUSTOM_THEMES_KEY = 'osagent-custom-themes';
 
 // ============================================================================
 // Custom Theme Persistence
@@ -327,7 +327,7 @@ export const themes: Record<string, ITheme> = {
     brightCyan: '#22d3ee',
     brightWhite: '#ffffff',
   },
-  oxide: {
+  rust: {
     background: '#331a0d', // Vibrant rust-orange background
     foreground: '#fef3e2', // Warm cream text
     cursor: '#FF6B00',     // Vibrant Rust Orange (iPhone 17 Pro inspired)
@@ -504,7 +504,7 @@ export const themes: Record<string, ITheme> = {
     brightCyan: '#56d4dd',
     brightWhite: '#f0f6fc',
   },
-  verdigris: {
+  teal: {
     background: '#1C312C',
     foreground: '#2DD4BF',
     cursor: '#00FFFF',
@@ -526,7 +526,7 @@ export const themes: Record<string, ITheme> = {
     brightCyan: '#67E8F9',
     brightWhite: '#FFFFFF',
   },
-  'silver-oxide': {
+  'steel': {
     background: '#1c1c1c',
     foreground: '#dcdcdc',
     cursor: '#9b88ff',
@@ -548,7 +548,7 @@ export const themes: Record<string, ITheme> = {
     brightCyan: '#a3d9e8',
     brightWhite: '#ffffff',
   },
-  cuprite: {
+  berry: {
     background: '#221212',
     foreground: '#f5d0c5',
     cursor: '#ff4d4d',
@@ -570,7 +570,7 @@ export const themes: Record<string, ITheme> = {
     brightCyan: '#f5c0c0',
     brightWhite: '#ffffff',
   },
-  'chromium-oxide': {
+  'neon': {
     background: '#0e1a12',
     foreground: '#b8d8be',
     cursor: '#00ff41',
@@ -592,7 +592,7 @@ export const themes: Record<string, ITheme> = {
     brightCyan: '#33ffff',
     brightWhite: '#d6e9da',
   },
-  'paper-oxide': {
+  'paper': {
     background: '#f4f0e6', // Warm parchment paper
     foreground: '#3c3c3c', // Soft charcoal text
     cursor: '#8d6e63',     // Copper oxide brown
@@ -614,7 +614,7 @@ export const themes: Record<string, ITheme> = {
     brightCyan: '#26c6da',
     brightWhite: '#ffffff',
   },
-  magnetite: {
+  charcoal: {
     background: '#1A1A1A',
     foreground: '#E5E7EB',
     cursor: '#4682B4',
@@ -636,7 +636,7 @@ export const themes: Record<string, ITheme> = {
     brightCyan: '#22D3EE',
     brightWhite: '#FFFFFF',
   },
-  cobalt: {
+  sapphire: {
     background: '#0F172A', // Deep Slate/Blue
     foreground: '#CBD5E1',
     cursor: '#3B82F6',
@@ -658,7 +658,7 @@ export const themes: Record<string, ITheme> = {
     brightCyan: '#38BDF8',
     brightWhite: '#F8FAFC',
   },
-  ochre: {
+  amber: {
     background: '#1C1917',
     foreground: '#FDE047', // Yellowish text
     cursor: '#EA580C',     // Orange/Rust
@@ -790,7 +790,7 @@ export const themes: Record<string, ITheme> = {
     brightCyan: '#36f9f6',
     brightWhite: '#ffffff', // Pure White (Glow)
   },
-  azurite: {
+  azure: {
     background: '#091A2E', // Deep Azure Blue
     foreground: '#C0D8F0', // Pale Blue-White
     cursor: '#0066CC',     // Vivid Azure
@@ -812,7 +812,7 @@ export const themes: Record<string, ITheme> = {
     brightCyan: '#4FC1E9',
     brightWhite: '#FFFFFF',
   },
-  malachite: {
+  emerald: {
     background: '#0B231A', // Deep Mineral Green
     foreground: '#E0F2E9', // Minty White
     cursor: '#10B981',     // Vibrant Emerald
@@ -834,7 +834,7 @@ export const themes: Record<string, ITheme> = {
     brightCyan: '#22D3EE',
     brightWhite: '#FFFFFF',
   },
-  hematite: {
+  crimson: {
     background: '#1C1C1E', // Dark Steel Grey
     foreground: '#D1D1D6', // Metallic Silver
     cursor: '#FF3B30',     // Iron Red
@@ -856,7 +856,7 @@ export const themes: Record<string, ITheme> = {
     brightCyan: '#64D2FF',
     brightWhite: '#FFFFFF',
   },
-  bismuth: {
+  violet: {
     background: '#120F1D', // Dark Purple-Black
     foreground: '#E9D5FF', // Lavender
     cursor: '#D946EF',     // Iridescent Pink/Purple

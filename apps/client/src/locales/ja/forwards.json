@@ -17,11 +17,6 @@
       "actions": "アクション",
       "no_forwards": "アクティブなポート転送がありません"
     },
-    "type": {
-      "local": "ローカル",
-      "remote": "リモート",
-      "dynamic": "ダイナミック"
-    },
     "status": {
       "active": "アクティブ",
       "stopped": "停止",

@@ -1,4 +1,4 @@
-// Copyright (C) 2026 AnalyseDeCircuit
+// Copyright (C) 2026 RollingTheRock
 // SPDX-License-Identifier: GPL-3.0-only
 
 import { useState, useEffect, useCallback, useRef } from 'react';
@@ -671,15 +671,6 @@ export const OnboardingModal = () => {
         <div>
           <h3 className="text-lg font-semibold text-theme-text">{t('onboarding.ai_tools_title')}</h3>
           <p className="text-xs text-theme-text-muted">{t('onboarding.ai_tools_desc')}</p>
-        </div>
-      </div>
-
-      {/* OxideSens overview */}
-      <div className="flex gap-3 p-3.5 rounded-md border border-theme-border bg-theme-bg-panel">
-        <Bot className="h-4 w-4 mt-0.5 shrink-0 text-purple-400" />
-        <div className="min-w-0">
-          <span className="text-xs font-medium text-theme-text">{t('onboarding.ai_tools_oxidesens')}</span>
-          <p className="text-[11px] text-theme-text-muted mt-0.5 leading-relaxed">{t('onboarding.ai_tools_oxidesens_desc')}</p>
         </div>
       </div>
 

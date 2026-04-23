@@ -60,10 +60,6 @@
       "move_to_group": "그룹으로 이동",
       "add_tags": "태그 추가"
     },
-    "tags": {
-      "add_tag": "태그 추가...",
-      "remove_tag": "태그 \"{{tag}}\" 제거"
-    },
     "toast": {
       "connection_deleted": "연결이 삭제되었습니다",
       "connections_deleted": "{{count}}개 연결이 삭제되었습니다",

@@ -1,4 +1,4 @@
-// Copyright (C) 2026 AnalyseDeCircuit
+// Copyright (C) 2026 RollingTheRock
 // SPDX-License-Identifier: GPL-3.0-only
 
 import { useEffect, useState } from 'react';
@@ -14,7 +14,7 @@ import { useToast } from '@/hooks/useToast';
 import { api } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import { useAppStore } from '@/store/appStore';
-import type { ConnectionDefaults, ConnectionPoolSettings } from '@/store/settingsStore';
+import type { ConnectionDefaults, ConnectionPoolSettings, ReconnectSettings } from '@/store/settingsStore';
 import type { SshHostInfo } from '@/types';
 
 type ConnectionsTabProps = {
@@ -22,6 +22,8 @@ type ConnectionsTabProps = {
     updateConnectionDefaults: <K extends keyof ConnectionDefaults>(key: K, value: ConnectionDefaults[K]) => void;
     idleTimeoutSecs: number;
     updateConnectionPool: <K extends keyof ConnectionPoolSettings>(key: K, value: ConnectionPoolSettings[K]) => void;
+    reconnect?: ReconnectSettings;
+    updateReconnect: <K extends keyof ReconnectSettings>(key: K, value: ReconnectSettings[K]) => void;
 };
 
 export const ConnectionsTab = ({
@@ -29,6 +31,8 @@ export const ConnectionsTab = ({
     updateConnectionDefaults,
     idleTimeoutSecs,
     updateConnectionPool,
+    reconnect,
+    updateReconnect,
 }: ConnectionsTabProps) => {
     const { t } = useTranslation();
     const { success: toastSuccess, error: toastError } = useToast();
@@ -294,6 +298,65 @@ export const ConnectionsTab = ({
                             {t('settings_view.connections.ssh_config.no_hosts')}
                         </div>
                     )}
+                </div>
+            </div>
+
+            <div className="pt-8">
+                <h3 className="text-xl font-medium text-theme-text-heading mb-2">{t('settings_view.reconnect.title')}</h3>
+                <p className="text-sm text-theme-text-muted mb-4">{t('settings_view.reconnect.description')}</p>
+                <Separator className="mb-4" />
+
+                <div className="flex items-center justify-between max-w-2xl mb-4">
+                    <div className="grid gap-1">
+                        <Label>{t('settings_view.reconnect.enabled')}</Label>
+                        <p className="text-xs text-theme-text-muted">{t('settings_view.reconnect.enabled_hint')}</p>
+                    </div>
+                    <Checkbox checked={reconnect?.enabled ?? true} onCheckedChange={(checked) => updateReconnect('enabled', !!checked)} />
+                </div>
+
+                <div className={cn('space-y-4 transition-opacity', !(reconnect?.enabled ?? true) && 'opacity-40 pointer-events-none')}>
+                    <div className="grid grid-cols-2 gap-8 max-w-2xl">
+                        <div className="grid gap-2">
+                            <Label>{t('settings_view.reconnect.max_attempts')}</Label>
+                            <p className="text-xs text-theme-text-muted">{t('settings_view.reconnect.max_attempts_hint')}</p>
+                            <Select value={String(reconnect?.maxAttempts ?? 5)} onValueChange={(value) => updateReconnect('maxAttempts', parseInt(value, 10))}>
+                                <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
+                                <SelectContent>
+                                    {[1, 2, 3, 5, 8, 10, 15, 20].map((attempts) => (
+                                        <SelectItem key={attempts} value={String(attempts)}>{attempts}</SelectItem>
+                                    ))}
+                                </SelectContent>
+                            </Select>
+                        </div>
+
+                        <div className="grid gap-2">
+                            <Label>{t('settings_view.reconnect.base_delay')}</Label>
+                            <p className="text-xs text-theme-text-muted">{t('settings_view.reconnect.base_delay_hint')}</p>
+                            <Select value={String(reconnect?.baseDelayMs ?? 1000)} onValueChange={(value) => updateReconnect('baseDelayMs', parseInt(value, 10))}>
+                                <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
+                                <SelectContent>
+                                    {[{ value: 500, label: '0.5s' }, { value: 1000, label: '1s' }, { value: 2000, label: '2s' }, { value: 3000, label: '3s' }, { value: 5000, label: '5s' }, { value: 10000, label: '10s' }].map(({ value, label }) => (
+                                        <SelectItem key={value} value={String(value)}>{label}</SelectItem>
+                                    ))}
+                                </SelectContent>
+                            </Select>
+                        </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-8 max-w-2xl">
+                        <div className="grid gap-2">
+                            <Label>{t('settings_view.reconnect.max_delay')}</Label>
+                            <p className="text-xs text-theme-text-muted">{t('settings_view.reconnect.max_delay_hint')}</p>
+                            <Select value={String(reconnect?.maxDelayMs ?? 15000)} onValueChange={(value) => updateReconnect('maxDelayMs', parseInt(value, 10))}>
+                                <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
+                                <SelectContent>
+                                    {[{ value: 5000, label: '5s' }, { value: 10000, label: '10s' }, { value: 15000, label: '15s' }, { value: 30000, label: '30s' }, { value: 60000, label: '60s' }].map(({ value, label }) => (
+                                        <SelectItem key={value} value={String(value)}>{label}</SelectItem>
+                                    ))}
+                                </SelectContent>
+                            </Select>
+                        </div>
+                    </div>
                 </div>
             </div>
         </div>

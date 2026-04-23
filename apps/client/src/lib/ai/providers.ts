@@ -1,4 +1,4 @@
-// Copyright (C) 2026 AnalyseDeCircuit
+// Copyright (C) 2026 RollingTheRock
 // SPDX-License-Identifier: GPL-3.0-only
 
 /**
@@ -137,6 +137,13 @@ export type DefaultProviderConfig = {
  * Models array is empty by default - users fetch models after configuring API key.
  */
 export const DEFAULT_PROVIDERS: DefaultProviderConfig[] = [
+  {
+    type: 'openai_compatible',
+    name: 'Kimi',
+    baseUrl: 'https://api.moonshot.cn/v1',
+    defaultModel: 'moonshot-v1-8k',
+    models: [],
+  },
   {
     type: 'openai',
     name: 'OpenAI',

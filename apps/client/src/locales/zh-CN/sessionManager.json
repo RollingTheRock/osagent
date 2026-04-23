@@ -60,10 +60,6 @@
       "move_to_group": "移动到分组",
       "add_tags": "添加标签"
     },
-    "tags": {
-      "add_tag": "添加标签...",
-      "remove_tag": "移除标签 \"{{tag}}\""
-    },
     "toast": {
       "connection_deleted": "连接已删除",
       "connections_deleted": "已删除 {{count}} 个连接",

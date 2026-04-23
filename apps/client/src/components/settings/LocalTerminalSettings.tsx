@@ -1,4 +1,4 @@
-// Copyright (C) 2026 AnalyseDeCircuit
+// Copyright (C) 2026 RollingTheRock
 // SPDX-License-Identifier: GPL-3.0-only
 
 import { useEffect } from 'react';
@@ -99,45 +99,6 @@ export const LocalTerminalSettings = () => {
                             onCheckedChange={(checked) => updateLocalTerminal('loadShellProfile', checked === true)}
                         />
                     </div>
-                </div>
-            </div>
-
-            <div className="rounded-lg border border-theme-border bg-theme-bg-card p-5">
-                <h4 className="text-sm font-medium text-theme-text mb-4 uppercase tracking-wider">{t('settings_view.local_terminal.oh_my_posh')}</h4>
-                <div className="space-y-5">
-                    <div className="flex items-center justify-between">
-                        <div>
-                            <Label className="text-theme-text">{t('settings_view.local_terminal.oh_my_posh_enable')}</Label>
-                            <p className="text-xs text-theme-text-muted mt-0.5">{t('settings_view.local_terminal.oh_my_posh_enable_hint')}</p>
-                        </div>
-                        <Checkbox
-                            checked={localSettings?.ohMyPoshEnabled ?? false}
-                            onCheckedChange={(checked) => updateLocalTerminal('ohMyPoshEnabled', checked === true)}
-                        />
-                    </div>
-
-                    {localSettings?.ohMyPoshEnabled && (
-                        <>
-                            <div className="px-3 py-2 rounded bg-blue-500/10 border border-blue-500/20">
-                                <p className="text-xs text-blue-400">
-                                    💡 {t('settings_view.local_terminal.oh_my_posh_note')}
-                                </p>
-                            </div>
-                            <Separator className="opacity-50" />
-                            <div className="flex items-center justify-between">
-                                <div>
-                                    <Label className="text-theme-text">{t('settings_view.local_terminal.oh_my_posh_theme')}</Label>
-                                    <p className="text-xs text-theme-text-muted mt-0.5">{t('settings_view.local_terminal.oh_my_posh_theme_hint')}</p>
-                                </div>
-                                <Input
-                                    value={localSettings?.ohMyPoshTheme || ''}
-                                    onChange={(event) => updateLocalTerminal('ohMyPoshTheme', event.target.value)}
-                                    placeholder={t('settings_view.local_terminal.oh_my_posh_theme_placeholder')}
-                                    className="w-[300px]"
-                                />
-                            </div>
-                        </>
-                    )}
                 </div>
             </div>
 

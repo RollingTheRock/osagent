@@ -40,7 +40,6 @@
     "loading_registry": "プラグインレジストリを読み込み中...",
     "registry_empty": "レジストリに利用可能なプラグインがありません。",
     "no_search_results": "検索に一致するプラグインがありません。",
-
     "url_install_title": "URL からインストール",
     "url_install_desc": "プラグイン ZIP パッケージまたは GitHub リポジトリのリンクを貼り付けて直接インストールします。",
     "url_placeholder": "https://example.com/plugin.zip",

@@ -1,20 +1,14 @@
-// Copyright (C) 2026 AnalyseDeCircuit
+// Copyright (C) 2026 RollingTheRock
 // SPDX-License-Identifier: GPL-3.0-only
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { open as openFileDialog } from '@tauri-apps/plugin-dialog';
-import { Download, Plus, Upload } from 'lucide-react';
-import { BackgroundImageSection } from '@/components/settings/BackgroundImageSection';
-import { ThemeEditorModal } from '@/components/settings/ThemeEditorModal';
-import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectSeparator, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Separator } from '@/components/ui/separator';
 import { Slider } from '@/components/ui/slider';
-import { useToast } from '@/hooks/useToast';
-import { exportTheme, getCustomThemes, getTerminalTheme, importTheme, isCustomTheme, themes } from '@/lib/themes';
+import { getTerminalTheme, themes } from '@/lib/themes';
 import type { AnimationSpeed, AppearanceSettings, FrostedGlassMode, TerminalSettings, UiDensity } from '@/store/settingsStore';
 
 type AppearanceTabProps = {
@@ -25,10 +19,6 @@ type AppearanceTabProps = {
 };
 
 const formatThemeName = (key: string) => {
-    if (isCustomTheme(key)) {
-        const custom = getCustomThemes()[key];
-        return custom ? custom.name : key.replace('custom:', '');
-    }
     return key.split('-').map((word) => word.charAt(0).toUpperCase() + word.slice(1)).join(' ');
 };
 
@@ -56,9 +46,6 @@ const ThemePreview = ({ themeName }: { themeName: string }) => {
 
 export const AppearanceTab = ({ terminal, appearance, updateTerminal, updateAppearance }: AppearanceTabProps) => {
     const { t } = useTranslation();
-    const { success: toastSuccess, error: toastError } = useToast();
-    const [themeEditorOpen, setThemeEditorOpen] = useState(false);
-    const [editingThemeId, setEditingThemeId] = useState<string | null>(null);
     const [localBorderRadius, setLocalBorderRadius] = useState(() => appearance.borderRadius);
     const [localUiFont, setLocalUiFont] = useState(() => appearance.uiFontFamily);
     const borderRadiusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -103,82 +90,7 @@ export const AppearanceTab = ({ terminal, appearance, updateTerminal, updateAppe
             <Separator />
 
             <div className="rounded-lg border border-theme-border bg-theme-bg-card p-5">
-                <div className="flex items-center justify-between mb-4">
-                    <h4 className="text-sm font-medium text-theme-text uppercase tracking-wider">{t('settings_view.appearance.theme')}</h4>
-                    <div className="flex gap-2">
-                        <Button
-                            variant="outline"
-                            size="sm"
-                            className="h-7 text-xs text-theme-text border-theme-border"
-                            onClick={async () => {
-                                try {
-                                    const selected = await openFileDialog({
-                                        multiple: false,
-                                        filters: [{ name: 'JSON', extensions: ['json'] }],
-                                    });
-                                    if (!selected || typeof selected !== 'string') return;
-
-                                    const { readTextFile } = await import('@tauri-apps/plugin-fs');
-                                    const content = await readTextFile(selected);
-                                    const { theme: imported } = importTheme(content);
-                                    toastSuccess(t('settings_view.appearance.theme_import_success', { name: imported.name }));
-                                } catch (error: unknown) {
-                                    toastError(t('settings_view.appearance.theme_import_error', { error: error instanceof Error ? error.message : String(error) }));
-                                }
-                            }}
-                        >
-                            <Upload className="w-3 h-3 mr-1" />
-                            {t('settings_view.appearance.theme_import')}
-                        </Button>
-                        {isCustomTheme(terminal.theme) && (
-                            <Button
-                                variant="outline"
-                                size="sm"
-                                className="h-7 text-xs text-theme-text border-theme-border"
-                                onClick={() => {
-                                    const json = exportTheme(terminal.theme);
-                                    if (!json) return;
-                                    const blob = new Blob([json], { type: 'application/json' });
-                                    const url = URL.createObjectURL(blob);
-                                    const anchor = document.createElement('a');
-                                    anchor.href = url;
-                                    anchor.download = `${formatThemeName(terminal.theme).replace(/\s+/g, '-').toLowerCase()}.oxtheme.json`;
-                                    anchor.click();
-                                    URL.revokeObjectURL(url);
-                                    toastSuccess(t('settings_view.appearance.theme_export_success'));
-                                }}
-                            >
-                                <Download className="w-3 h-3 mr-1" />
-                                {t('settings_view.appearance.theme_export')}
-                            </Button>
-                        )}
-                        {isCustomTheme(terminal.theme) && (
-                            <Button
-                                variant="outline"
-                                size="sm"
-                                className="h-7 text-xs text-theme-text border-theme-border"
-                                onClick={() => {
-                                    setEditingThemeId(terminal.theme);
-                                    setThemeEditorOpen(true);
-                                }}
-                            >
-                                {t('settings_view.custom_theme.edit')}
-                            </Button>
-                        )}
-                        <Button
-                            variant="outline"
-                            size="sm"
-                            className="h-7 text-xs text-theme-text border-theme-border"
-                            onClick={() => {
-                                setEditingThemeId(null);
-                                setThemeEditorOpen(true);
-                            }}
-                        >
-                            <Plus className="w-3 h-3 mr-1" />
-                            {t('settings_view.custom_theme.create')}
-                        </Button>
-                    </div>
-                </div>
+                <h4 className="text-sm font-medium text-theme-text mb-4 uppercase tracking-wider">{t('settings_view.appearance.theme')}</h4>
                 <div className="space-y-4">
                     <div className="flex items-center justify-between">
                         <div>
@@ -190,23 +102,9 @@ export const AppearanceTab = ({ terminal, appearance, updateTerminal, updateAppe
                                 <SelectValue placeholder="Select theme">{formatThemeName(terminal.theme)}</SelectValue>
                             </SelectTrigger>
                             <SelectContent className="bg-theme-bg-panel border-theme-border max-h-[300px]">
-                                {Object.keys(getCustomThemes()).length > 0 && (
-                                    <>
-                                        <SelectGroup>
-                                            <SelectLabel className="text-theme-text-muted text-xs uppercase tracking-wider px-2 py-1.5 font-bold whitespace-normal break-words">{t('settings_view.appearance.theme_group_custom')}</SelectLabel>
-                                            {Object.keys(getCustomThemes()).sort().map((key) => (
-                                                <SelectItem key={key} value={key} className="text-theme-text focus:bg-theme-bg-hover focus:text-theme-text pl-4">
-                                                    {formatThemeName(key)}
-                                                </SelectItem>
-                                            ))}
-                                        </SelectGroup>
-                                        <SelectSeparator className="bg-theme-bg-hover my-1" />
-                                    </>
-                                )}
-
                                 <SelectGroup>
-                                    <SelectLabel className="text-theme-text-muted text-xs uppercase tracking-wider px-2 py-1.5 font-bold whitespace-normal break-words">{t('settings_view.appearance.theme_group_oxide')}</SelectLabel>
-                                    {['azurite', 'bismuth', 'chromium-oxide', 'cobalt', 'cuprite', 'hematite', 'malachite', 'magnetite', 'ochre', 'oxide', 'paper-oxide', 'silver-oxide', 'verdigris'].map((key) => (
+                                    <SelectLabel className="text-theme-text-muted text-xs uppercase tracking-wider px-2 py-1.5 font-bold whitespace-normal break-words">{t('settings_view.appearance.theme_group_brand')}</SelectLabel>
+                                    {['azure', 'violet', 'neon', 'sapphire', 'berry', 'crimson', 'emerald', 'charcoal', 'amber', 'rust', 'paper', 'steel', 'teal'].map((key) => (
                                         <SelectItem key={key} value={key} className="text-theme-text focus:bg-theme-bg-hover focus:text-theme-text pl-4">
                                             {formatThemeName(key)}
                                         </SelectItem>
@@ -218,7 +116,7 @@ export const AppearanceTab = ({ terminal, appearance, updateTerminal, updateAppe
                                 <SelectGroup>
                                     <SelectLabel className="text-theme-text-muted text-xs uppercase tracking-wider px-2 py-1.5 font-bold whitespace-normal break-words">{t('settings_view.appearance.theme_group_classic')}</SelectLabel>
                                     {Object.keys(themes)
-                                        .filter((key) => !['azurite', 'bismuth', 'chromium-oxide', 'cobalt', 'cuprite', 'hematite', 'malachite', 'magnetite', 'ochre', 'oxide', 'paper-oxide', 'silver-oxide', 'verdigris'].includes(key))
+                                        .filter((key) => !['azure', 'violet', 'neon', 'sapphire', 'berry', 'crimson', 'emerald', 'charcoal', 'amber', 'rust', 'paper', 'steel', 'teal'].includes(key))
                                         .sort()
                                         .map((key) => (
                                             <SelectItem key={key} value={key} className="text-theme-text focus:bg-theme-bg-hover focus:text-theme-text pl-4">
@@ -334,14 +232,7 @@ export const AppearanceTab = ({ terminal, appearance, updateTerminal, updateAppe
                 </div>
             </div>
 
-            <BackgroundImageSection terminal={terminal} updateTerminal={updateTerminal} />
 
-            <ThemeEditorModal
-                open={themeEditorOpen}
-                onOpenChange={setThemeEditorOpen}
-                editThemeId={editingThemeId}
-                baseThemeId={isCustomTheme(terminal.theme) ? undefined : terminal.theme}
-            />
         </div>
     );
 };

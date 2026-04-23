@@ -17,11 +17,6 @@
       "actions": "Aktionen",
       "no_forwards": "Keine aktiven Portweiterleitungen"
     },
-    "type": {
-      "local": "lokal",
-      "remote": "remote",
-      "dynamic": "dynamisch"
-    },
     "status": {
       "active": "aktiv",
       "stopped": "gestoppt",
