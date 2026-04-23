@@ -126,6 +126,8 @@
   --color-theme-bg-sunken: var(--theme-bg-sunken);
   --color-theme-border: var(--theme-border);
   --color-theme-border-strong: var(--theme-border-strong);
+  --color-theme-border-subtle: var(--theme-border-subtle);
+  --color-theme-border-muted: var(--theme-border-muted);
   --color-theme-text: var(--theme-text);
   --color-theme-text-muted: var(--theme-text-muted);
   --color-theme-text-heading: var(--theme-text-heading);
@@ -163,25 +165,27 @@
   /* Terminal font - default, updated by settingsStore */
   --terminal-font-family: "JetBrainsMono Nerd Font", "JetBrainsMono Nerd Font Mono", "JetBrains Mono NF (Subset)", "JetBrains Mono", monospace;
 
-  /* Theme Variables - Default Theme (Neutral) */
-  --theme-bg: #09090b;
-  --theme-bg-panel: #18181b;
-  --theme-bg-card: #1e1e22;
-  --theme-bg-hover: #27272a;
-  --theme-bg-elevated: #1f1f23;
-  --theme-bg-sunken: #050506;
-  --theme-border: #2e2e33;
-  --theme-border-strong: #3f3f46;
+  /* Theme Variables - Default Theme (Neutral) - xpipe aligned */
+  --theme-bg: #0d0d12;
+  --theme-bg-panel: #14141b;
+  --theme-bg-card: #1a1a22;
+  --theme-bg-hover: #22222c;
+  --theme-bg-elevated: #1e1e28;
+  --theme-bg-sunken: #08080c;
+  --theme-border: #25252e;
+  --theme-border-strong: #353540;
+  --theme-border-subtle: #1a1a22;
+  --theme-border-muted: #2a2a35;
   --theme-card-shadow: 0 1px 3px rgba(0,0,0,0.4), 0 4px 12px rgba(0,0,0,0.25);
-  --theme-text: #f4f4f5;
-  --theme-text-muted: #a1a1aa;
+  --theme-text: #e4e4e7;
+  --theme-text-muted: #6f6f79;
   --theme-text-heading: #fafafa;
-  --theme-accent: #ea580c;
-  --theme-accent-hover: #c2410c;
+  --theme-accent: #5b7cfa;
+  --theme-accent-hover: #7a9bff;
   --theme-success: #22c55e;
   --theme-warning: #eab308;
   --theme-error: #ef4444;
-  --theme-selection: rgba(234, 88, 12, 0.25);
+  --theme-selection: rgba(91, 124, 250, 0.25);
 }
 
 .xterm.oxide-selection-requires-shift,
@@ -193,26 +197,28 @@
   user-select: none !important;
 }
 
-/* Neutral Theme (Default) */
+/* Neutral Theme (Default) - xpipe aligned */
 [data-theme="neutral"] {
-  --theme-bg: #09090b;
-  --theme-bg-panel: #18181b;
-  --theme-bg-card: #1e1e22;
-  --theme-bg-hover: #27272a;
-  --theme-bg-elevated: #1f1f23;
-  --theme-bg-sunken: #050506;
-  --theme-border: #2e2e33;
-  --theme-border-strong: #3f3f46;
+  --theme-bg: #0d0d12;
+  --theme-bg-panel: #14141b;
+  --theme-bg-card: #1a1a22;
+  --theme-bg-hover: #22222c;
+  --theme-bg-elevated: #1e1e28;
+  --theme-bg-sunken: #08080c;
+  --theme-border: #25252e;
+  --theme-border-strong: #353540;
+  --theme-border-subtle: #1a1a22;
+  --theme-border-muted: #2a2a35;
   --theme-card-shadow: 0 1px 3px rgba(0,0,0,0.4), 0 4px 12px rgba(0,0,0,0.25);
-  --theme-text: #f4f4f5;
-  --theme-text-muted: #a1a1aa;
+  --theme-text: #e4e4e7;
+  --theme-text-muted: #6f6f79;
   --theme-text-heading: #fafafa;
-  --theme-accent: #ea580c;
-  --theme-accent-hover: #c2410c;
+  --theme-accent: #5b7cfa;
+  --theme-accent-hover: #7a9bff;
   --theme-success: #22c55e;
   --theme-warning: #eab308;
   --theme-error: #ef4444;
-  --theme-selection: rgba(234, 88, 12, 0.25);
+  --theme-selection: rgba(91, 124, 250, 0.25);
 }
 
 /* GitHub Dark Theme */

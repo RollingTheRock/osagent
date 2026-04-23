@@ -42,8 +42,9 @@ export const AiSidebar = () => {
       if (!isResizing) return;
 
       // Calculate new width based on mouse position (from right edge)
+      // Subtract 48px for RightSideBar width
       const windowWidth = window.innerWidth;
-      const newWidth = windowWidth - e.clientX;
+      const newWidth = Math.max(200, windowWidth - e.clientX - 48);
       setAiSidebarWidth(newWidth);
     };
 

@@ -6,11 +6,13 @@
 //! Provides PTY-based local terminal functionality, allowing osagent Client
 //! to function as a standalone terminal emulator without SSH.
 
+pub mod local_env;
 pub mod pty;
 pub mod registry;
 pub mod session;
 pub mod shell;
 
+pub use local_env::detect_local_env;
 pub use pty::{PtyConfig, PtyError, PtyHandle};
 pub use registry::LocalTerminalRegistry;
 pub use session::{

@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{RwLock, mpsc, oneshot};
 
+use crate::local::local_env::detect_local_env;
 use crate::local::session::{
     BackgroundSessionInfo, LocalTerminalInfo, LocalTerminalSession, SessionError, SessionEvent,
 };
@@ -227,6 +228,7 @@ impl LocalTerminalRegistry {
             running: session.is_running(),
             detached_secs: 0,
             buffer_lines,
+            remote_env: Some(detect_local_env()),
         };
 
         // Spawn TTL timer task
@@ -328,6 +330,7 @@ impl LocalTerminalRegistry {
                     running: session.is_running(),
                     detached_secs,
                     buffer_lines,
+                    remote_env: Some(detect_local_env()),
                 });
             }
         }

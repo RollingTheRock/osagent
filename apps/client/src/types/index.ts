@@ -422,7 +422,7 @@ export interface PersistedSessionInfo {
 }
 
 // Tab Types
-export type TabType = 'terminal' | 'sftp' | 'forwards' | 'settings' | 'connection_monitor' | 'connection_pool' | 'topology' | 'local_terminal' | 'ide' | 'file_manager' | 'session_manager' | 'plugin' | 'plugin_manager' | 'graphics' | 'launcher' | 'ai_agent' | 'activity' | 'notifications' | 'event_log';
+export type TabType = 'terminal' | 'sftp' | 'forwards' | 'settings' | 'connection_monitor' | 'connection_pool' | 'topology' | 'local_terminal' | 'ide' | 'file_manager' | 'session_manager' | 'plugin' | 'plugin_manager' | 'graphics' | 'launcher' | 'ai_agent' | 'activity' | 'notifications' | 'event_log' | 'hub' | 'osagent_tui';
 
 // Local exec result (AI tool use)
 export type LocalExecResult = {
@@ -493,6 +493,9 @@ export interface Tab {
   // Stable node anchor for SFTP/IDE tabs (virtual session proxy)
   // Unlike sessionId which changes on reconnect, nodeId persists across reconnects
   nodeId?: string;
+
+  // Generic metadata for tab-specific configuration (e.g., osagent_tui defaultHost)
+  metadata?: Record<string, unknown>;
 
   // Plugin tab identifier (for type === 'plugin')
   pluginTabId?: string;
@@ -1439,6 +1442,8 @@ export interface LocalTerminalInfo {
   running: boolean;
   /** Whether this session is detached (running in background) */
   detached?: boolean;
+  /** Local OS environment info (same format as SSH remote env) */
+  remoteEnv?: RemoteEnvInfo;
 }
 
 /**
@@ -1459,6 +1464,8 @@ export interface BackgroundSessionInfo {
   detachedSecs: number;
   /** Number of lines in the scroll buffer */
   bufferLines: number;
+  /** Local OS environment info (same format as SSH remote env) */
+  remoteEnv?: RemoteEnvInfo;
 }
 
 /**

@@ -10,7 +10,7 @@
  * - 对话式交互，类似ChatGPT的简洁体验
  */
 
-import { useState, useRef, useEffect, useCallback } from 'react';
+import { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import { 
   Send, 
   Bot, 
@@ -21,6 +21,8 @@ import {
   Sparkles
 } from 'lucide-react';
 import { cn } from '../../lib/utils';
+import { useSessionTreeStore } from '../../store/sessionTreeStore';
+import { useAppStore } from '../../store/appStore';
 
 // ═══════════════════════════════════════════════════════════════════════════
 // Types
@@ -53,12 +55,7 @@ interface HostResult {
 // Mock Data (实际应从sessionTreeStore获取)
 // ═══════════════════════════════════════════════════════════════════════════
 
-const MOCK_NODES: ConnectedNode[] = [
-  { id: '1', name: 'web-server-01', host: '192.168.1.10', status: 'ready', osType: 'Ubuntu 22.04' },
-  { id: '2', name: 'web-server-02', host: '192.168.1.11', status: 'ready', osType: 'Ubuntu 22.04' },
-  { id: '3', name: 'db-master', host: '192.168.1.20', status: 'busy', osType: 'CentOS 8' },
-  { id: '4', name: 'cache-01', host: '192.168.1.30', status: 'ready', osType: 'Alpine' },
-];
+
 
 // ═══════════════════════════════════════════════════════════════════════════
 // Helper Components
@@ -181,8 +178,35 @@ function ChatBubble({ message }: { message: ChatMessage }) {
 // ═══════════════════════════════════════════════════════════════════════════
 
 export function GlobalAgentPanel() {
-  const [nodes] = useState<ConnectedNode[]>(MOCK_NODES);
-  const [selectedNodeIds, setSelectedNodeIds] = useState<Set<string>>(new Set(['1', '2', '3', '4']));
+  const treeNodes = useSessionTreeStore((s) => s.nodes);
+  const connections = useAppStore((s) => s.connections);
+  
+  const nodes = useMemo<ConnectedNode[]>(() => {
+    return treeNodes.map((node) => {
+      const status: ConnectedNode['status'] = 
+        node.runtime.status === 'connected' || node.runtime.status === 'active' ? 'ready' :
+        node.runtime.status === 'connecting' ? 'busy' :
+        node.runtime.status === 'error' ? 'error' : 'offline';
+      
+      // Get OS info from connection pool
+      const conn = node.runtime.connectionId 
+        ? connections.get(node.runtime.connectionId) 
+        : undefined;
+      const osType = conn?.remoteEnv?.osVersion || conn?.remoteEnv?.osType;
+      
+      return {
+        id: node.id,
+        name: node.displayName || node.host || 'Unknown',
+        host: `${node.username}@${node.host}`,
+        status,
+        osType,
+      };
+    });
+  }, [treeNodes, connections]);
+  
+  const [selectedNodeIds, setSelectedNodeIds] = useState<Set<string>>(() => 
+    new Set(nodes.map((n) => n.id))
+  );
   const [messages, setMessages] = useState<ChatMessage[]>([
     {
       id: 'welcome',

@@ -63,7 +63,7 @@ function AppContent({ updatesEnabled }: AppContentProps) {
   useEffect(() => {
     const { tabs, activeTabId } = useAppStore.getState();
     if (!activeTabId && tabs.length === 0) {
-      createTab('ai_agent');
+      createTab('hub');
     }
   }, [createTab]);
   
