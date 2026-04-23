@@ -95,6 +95,73 @@ export type OsagentPreview = {
   messages?: OsagentMessage[];
 };
 
+export type OsagentGuardianEvent = {
+  event_id: string;
+  type: string;
+  message: string;
+  data?: Record<string, unknown>;
+  created_at: number;
+};
+
+export type OsagentGuardianReport = {
+  report_id: string;
+  generated_at: number;
+  host: string;
+  diagnosis: string;
+  impact: string;
+  recommendations: string[];
+  evidence?: Record<string, unknown>;
+};
+
+export type OsagentGuardianSubAgent = {
+  agent_id: string;
+  host: string;
+  status: 'unknown' | 'healthy' | 'alert' | 'unreachable';
+  consecutive_failures?: number;
+  last_checked_at?: number | null;
+  last_heartbeat_at?: number | null;
+  last_transition_at?: number | null;
+  last_result?: Record<string, unknown> | null;
+};
+
+export type OsagentGuardianPlan = {
+  plan_id: string;
+  name: string;
+  status: 'planned' | 'running' | 'stopped' | 'failed';
+  input: {
+    target_hosts: string[];
+    env_tag: string;
+    user: string;
+    process_name: string;
+    process_path: string;
+    process_runtime_seconds: number;
+    check_interval_seconds: number;
+    dry_run?: boolean;
+    bootstrap_demo_process?: boolean;
+    auto_start?: boolean;
+  };
+  sub_agents: OsagentGuardianSubAgent[];
+  coordinator?: {
+    status?: string;
+    healthy_hosts?: number;
+    alert_hosts?: number;
+    unreachable_hosts?: number;
+    last_report?: OsagentGuardianReport | null;
+  };
+  incidents?: {
+    open?: Record<string, unknown>;
+    history?: Record<string, unknown>[];
+  };
+  events?: OsagentGuardianEvent[];
+  cycle_count?: number;
+  summary?: string;
+  bootstrap_result?: Record<string, unknown> | null;
+  created_at?: number;
+  updated_at?: number;
+  started_at?: number | null;
+  stopped_at?: number | null;
+};
+
 type AiFetchResponse = {
   status: number;
   body: string;
@@ -213,5 +280,71 @@ export const osagentApi = {
         user: 'desktop-shell',
       }),
     });
+  },
+
+  createGuardianPlan(input: {
+    name?: string;
+    targetHosts: string[];
+    processName?: string;
+    processRuntimeSeconds?: number;
+    checkIntervalSeconds?: number;
+    envTag: string;
+    dryRun?: boolean;
+    autoStart?: boolean;
+    bootstrapDemoProcess?: boolean;
+  }): Promise<{ plan: OsagentGuardianPlan }> {
+    return request<{ plan: OsagentGuardianPlan }>('/guardian-agent/plans', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: input.name,
+        target_hosts: input.targetHosts,
+        process_name: input.processName,
+        process_runtime_seconds: input.processRuntimeSeconds,
+        check_interval_seconds: input.checkIntervalSeconds,
+        env_tag: input.envTag,
+        dry_run: Boolean(input.dryRun),
+        auto_start: input.autoStart ?? true,
+        bootstrap_demo_process: input.bootstrapDemoProcess ?? true,
+        user: 'desktop-shell',
+      }),
+    });
+  },
+
+  listGuardianPlans(): Promise<{ plans: OsagentGuardianPlan[] }> {
+    return request<{ plans: OsagentGuardianPlan[] }>('/guardian-agent/plans');
+  },
+
+  getGuardianPlan(planId: string): Promise<{ plan: OsagentGuardianPlan }> {
+    return request<{ plan: OsagentGuardianPlan }>(`/guardian-agent/plans/${encodeURIComponent(planId)}`);
+  },
+
+  getGuardianPlanEvents(planId: string): Promise<{ plan_id: string; events: OsagentGuardianEvent[] }> {
+    return request<{ plan_id: string; events: OsagentGuardianEvent[] }>(
+      `/guardian-agent/plans/${encodeURIComponent(planId)}/events`,
+    );
+  },
+
+  startGuardianPlan(planId: string, requestedBy = 'desktop-shell'): Promise<{ plan: OsagentGuardianPlan }> {
+    return request<{ plan: OsagentGuardianPlan }>(
+      `/guardian-agent/plans/${encodeURIComponent(planId)}/start`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          requested_by: requestedBy,
+        }),
+      },
+    );
+  },
+
+  stopGuardianPlan(planId: string, requestedBy = 'desktop-shell'): Promise<{ plan: OsagentGuardianPlan }> {
+    return request<{ plan: OsagentGuardianPlan }>(
+      `/guardian-agent/plans/${encodeURIComponent(planId)}/stop`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          requested_by: requestedBy,
+        }),
+      },
+    );
   },
 };

@@ -27,6 +27,11 @@ import { transcribeAudioWithActiveProvider } from '../../lib/ai/transcription';
 import { useSettingsStore } from '../../store/settingsStore';
 import { useSessionTreeStore } from '../../store/sessionTreeStore';
 import { useAppStore } from '../../store/appStore';
+import {
+  osagentApi,
+  type OsagentGuardianEvent,
+  type OsagentGuardianPlan,
+} from '../../osagent/api';
 
 const MIN_RECORDING_MS = 300;
 const MAX_RECORDING_MS = 60_000;
@@ -75,6 +80,7 @@ interface ConnectedNode {
   id: string;
   name: string;
   host: string;
+  targetHost: string;
   status: 'ready' | 'busy' | 'error' | 'offline';
   osType?: string;
 }
@@ -216,6 +222,24 @@ function ChatBubble({ message }: { message: ChatMessage }) {
   );
 }
 
+function formatGuardianEvent(event: OsagentGuardianEvent): string {
+  if (event.type === 'plan_started') return '守护计划已启动，子 Agent 开始巡检。';
+  if (event.type === 'bootstrap_completed') return '演示进程已投放，等待自然退出触发告警。';
+  if (event.type === 'incident_opened') {
+    const host = String(event.data?.host || 'unknown-host');
+    return `检测到异常：${host} 上的守护目标已丢失。`;
+  }
+  if (event.type === 'coordinator_report_ready') {
+    const host = String(event.data?.host || 'unknown-host');
+    return `协调 Agent 已生成 ${host} 的诊断建议。`;
+  }
+  if (event.type === 'incident_resolved') {
+    const host = String(event.data?.host || 'unknown-host');
+    return `异常已恢复：${host} 已重新健康。`;
+  }
+  return event.message || event.type;
+}
+
 // ═══════════════════════════════════════════════════════════════════════════
 // Main Component
 // ═══════════════════════════════════════════════════════════════════════════
@@ -243,6 +267,7 @@ export function GlobalAgentPanel() {
         id: node.id,
         name: node.displayName || node.host || 'Unknown',
         host: `${node.username}@${node.host}`,
+        targetHost: node.host,
         status,
         osType,
       };
@@ -256,7 +281,7 @@ export function GlobalAgentPanel() {
     {
       id: 'welcome',
       role: 'assistant',
-      content: '你好！我是Global Agent，可以同时管理多台服务器。\n\n已连接 4 个节点。你可以问我：\n• "检查所有节点的nginx状态"\n• "在web服务器上重启服务"\n• "查看磁盘使用情况"',
+      content: '你好！我是Global Agent，可以派发守护子 Agent 到多台服务器。\n\n你可以说：\n• "开始守护这两台主机"\n• "停止守护"\n• "查看守护状态"',
       timestamp: Date.now(),
     },
   ]);
@@ -272,6 +297,9 @@ export function GlobalAgentPanel() {
   const recordStartedAtRef = useRef(0);
   const recordTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pttKeyPressedRef = useRef(false);
+  const [activePlanId, setActivePlanId] = useState<string | null>(null);
+  const [guardianPlan, setGuardianPlan] = useState<OsagentGuardianPlan | null>(null);
+  const seenEventIdsRef = useRef<Set<string>>(new Set());
   
   // 自动滚动到底部
   useEffect(() => {
@@ -471,6 +499,71 @@ export function GlobalAgentPanel() {
       window.removeEventListener('blur', onBlur);
     };
   }, [isTabActive, startRecording, stopRecordingAndTranscribe, voiceState]);
+
+  useEffect(() => {
+    if (!activePlanId) return;
+    let disposed = false;
+
+    const pollPlan = async () => {
+      try {
+        const [planResp, eventsResp] = await Promise.all([
+          osagentApi.getGuardianPlan(activePlanId),
+          osagentApi.getGuardianPlanEvents(activePlanId),
+        ]);
+        if (disposed) return;
+
+        setGuardianPlan(planResp.plan);
+
+        const unseenEvents = eventsResp.events.filter((event) => {
+          if (seenEventIdsRef.current.has(event.event_id)) return false;
+          seenEventIdsRef.current.add(event.event_id);
+          return true;
+        });
+        const interestingTypes = new Set([
+          'plan_started',
+          'bootstrap_completed',
+          'incident_opened',
+          'coordinator_report_ready',
+          'incident_resolved',
+        ]);
+        const timelineEvents = unseenEvents.filter((event) => interestingTypes.has(event.type));
+
+        if (timelineEvents.length > 0) {
+          setMessages((prev) => [
+            ...prev,
+            ...timelineEvents.map((event) => ({
+              id: `guardian-event-${event.event_id}`,
+              role: 'assistant' as const,
+              content: formatGuardianEvent(event),
+              timestamp: Math.floor((event.created_at || Date.now() / 1000) * 1000),
+            })),
+          ]);
+        }
+      } catch (error) {
+        if (disposed) return;
+        const errorMessage = error instanceof Error ? error.message : String(error);
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: `guardian-poll-error-${Date.now()}`,
+            role: 'system',
+            content: `守护状态拉取失败：${errorMessage}`,
+            timestamp: Date.now(),
+          },
+        ]);
+      }
+    };
+
+    void pollPlan();
+    const timer = window.setInterval(() => {
+      void pollPlan();
+    }, 3000);
+
+    return () => {
+      disposed = true;
+      window.clearInterval(timer);
+    };
+  }, [activePlanId]);
   
   const toggleNodeSelection = (nodeId: string) => {
     setSelectedNodeIds(prev => {
@@ -495,36 +588,100 @@ export function GlobalAgentPanel() {
   const handleSend = useCallback(async () => {
     if (!inputValue.trim() || isLoading) return;
     
+    const commandText = inputValue.trim();
     const userMessage: ChatMessage = {
       id: `user-${Date.now()}`,
       role: 'user',
-      content: inputValue.trim(),
+      content: commandText,
       timestamp: Date.now(),
     };
     
     setMessages(prev => [...prev, userMessage]);
     setInputValue('');
     setIsLoading(true);
-    
-    // 模拟API调用
-    setTimeout(() => {
-      const assistantMessage: ChatMessage = {
-        id: `assistant-${Date.now()}`,
-        role: 'assistant',
-        content: `正在 ${selectedNodeIds.size} 个节点上执行操作...\n\n✓ web-server-01: nginx 运行正常\n✓ web-server-02: nginx 运行正常\n✗ db-master: 连接超时\n✓ cache-01: nginx 未安装（跳过）`,
-        timestamp: Date.now(),
-        hostResults: [
-          { host: 'web-server-01', status: 'success', output: 'active (running)' },
-          { host: 'web-server-02', status: 'success', output: 'active (running)' },
-          { host: 'db-master', status: 'failed', error: 'Connection timeout' },
-          { host: 'cache-01', status: 'success', output: 'not installed' },
-        ],
-      };
-      
-      setMessages(prev => [...prev, assistantMessage]);
+
+    const isStopCommand = /停止|stop|结束守护|pause/i.test(commandText);
+
+    try {
+      if (isStopCommand && activePlanId) {
+        const stopResp = await osagentApi.stopGuardianPlan(activePlanId);
+        setGuardianPlan(stopResp.plan);
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: `assistant-stop-${Date.now()}`,
+            role: 'assistant',
+            content: `已停止守护计划 ${stopResp.plan.plan_id}。`,
+            timestamp: Date.now(),
+          },
+        ]);
+        setIsLoading(false);
+        return;
+      }
+
+      const selectedReadyNodes = nodes
+        .filter((node) => selectedNodeIds.has(node.id))
+        .filter((node) => node.status !== 'offline')
+        .slice(0, 2);
+
+      if (selectedReadyNodes.length === 0) {
+        throw new Error('请选择至少一个在线节点');
+      }
+
+      const targetHosts = selectedReadyNodes.map((node) => node.targetHost);
+      const processName = `guardian-demo-bin-${Date.now().toString(36).slice(-6)}`;
+
+      const createResp = await osagentApi.createGuardianPlan({
+        name: `guardian-${Date.now()}`,
+        targetHosts,
+        processName,
+        processRuntimeSeconds: 45,
+        checkIntervalSeconds: 5,
+        envTag: 'dev',
+        dryRun: false,
+        autoStart: true,
+        bootstrapDemoProcess: true,
+      });
+
+      setActivePlanId(createResp.plan.plan_id);
+      setGuardianPlan(createResp.plan);
+      seenEventIdsRef.current = new Set(
+        (createResp.plan.events || []).map((event) => event.event_id),
+      );
+
+      const scopedHosts = selectedReadyNodes.map((node) => node.host).join('、');
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `assistant-start-${Date.now()}`,
+          role: 'assistant',
+          content:
+            `已启动守护计划 ${createResp.plan.plan_id}。\n` +
+            `两个子 Agent 正在守护：${scopedHosts}。\n` +
+            '演示进程会在约 45 秒后自然退出，届时会自动触发告警与诊断建议。',
+          timestamp: Date.now(),
+          hostResults: selectedReadyNodes.map((node) => ({
+            host: node.host,
+            status: 'running',
+            output: 'Guardian sub-agent monitoring',
+          })),
+        },
+      ]);
+    } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `assistant-error-${Date.now()}`,
+          role: 'assistant',
+          content: `守护计划启动失败：${errorMessage}`,
+          timestamp: Date.now(),
+        },
+      ]);
+    } finally {
       setIsLoading(false);
-    }, 1500);
-  }, [inputValue, isLoading, selectedNodeIds.size]);
+    }
+  }, [activePlanId, inputValue, isLoading, nodes, selectedNodeIds]);
   
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'Enter' && !e.shiftKey) {
@@ -619,6 +776,44 @@ export function GlobalAgentPanel() {
       <main className="flex-1 flex flex-col min-w-0 bg-[#0d0d11]">
         {/* Messages */}
         <div className="flex-1 overflow-y-auto px-6 py-4">
+          {guardianPlan && (
+            <div className="mb-4 rounded-[10px] border border-[#2a2a31] bg-[#14141a] p-4">
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-[12px] text-[#9a9aa3]">
+                  守护计划：<span className="text-white">{guardianPlan.plan_id}</span>
+                </div>
+                <div className="text-[12px] text-indigo-300">
+                  {guardianPlan.status} · cycle {guardianPlan.cycle_count ?? 0}
+                </div>
+              </div>
+              <div className="mt-2 text-[12px] text-[#7f7f89]">
+                {guardianPlan.summary || '等待首轮巡检结果...'}
+              </div>
+              <div className="mt-3 flex flex-wrap gap-2">
+                {(guardianPlan.sub_agents || []).map((agent) => (
+                  <div
+                    key={`${guardianPlan.plan_id}-${agent.agent_id}`}
+                    className="rounded-[4px] border border-[#2a2a31] bg-[#1a1a20] px-2 py-1 text-[11px]"
+                  >
+                    <span className="text-[#c4c4cd]">{agent.host}</span>
+                    <span className="ml-2 text-indigo-300">{agent.status}</span>
+                  </div>
+                ))}
+              </div>
+              {guardianPlan.coordinator?.last_report && (
+                <div className="mt-3 rounded-[6px] border border-[#2f3242] bg-[#171926] p-3">
+                  <div className="text-[12px] text-indigo-300">协调 Agent 报告</div>
+                  <div className="mt-1 text-[12px] text-[#d2d2da]">
+                    {guardianPlan.coordinator.last_report.diagnosis}
+                  </div>
+                  <div className="mt-1 text-[11px] text-[#8e8e98]">
+                    影响：{guardianPlan.coordinator.last_report.impact}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
           {messages.map(message => (
             <ChatBubble key={message.id} message={message} />
           ))}
@@ -664,7 +859,7 @@ export function GlobalAgentPanel() {
               onChange={(e) => setInputValue(e.target.value)}
               onKeyDown={handleKeyDown}
               placeholder={selectedCount > 0 
-                ? "输入任务指令，例如：检查nginx状态..." 
+                ? "输入守护指令，例如：开始守护这两台主机..." 
                 : "请先选择目标节点..."
               }
               disabled={selectedCount === 0 || isLoading}
@@ -715,7 +910,7 @@ export function GlobalAgentPanel() {
           
           {/* Quick Actions */}
           <div className="flex gap-2 mt-3">
-            {['检查nginx', '查看磁盘', '重启服务', '查看日志'].map((action) => (
+            {['开始守护这两台主机', '查看守护状态', '停止守护'].map((action) => (
               <button
                 key={action}
                 onClick={() => setInputValue(action)}
