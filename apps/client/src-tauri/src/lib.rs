@@ -808,6 +808,8 @@ pub fn run() {
         commands::rag_rebuild_hnsw_index,
         // AI HTTP proxy commands (CORS bypass)
         commands::ai_fetch,
+        commands::ai_transcribe_audio,
+        commands::ai_transcribe_dashscope_realtime,
         commands::ai_fetch_stream,
         commands::ai_fetch_stream_cancel,
         commands::plugin_http_request,
@@ -1191,6 +1193,8 @@ pub fn run() {
         commands::rag_rebuild_hnsw_index,
         // AI HTTP proxy commands (CORS bypass)
         commands::ai_fetch,
+        commands::ai_transcribe_audio,
+        commands::ai_transcribe_dashscope_realtime,
         commands::ai_fetch_stream,
         commands::ai_fetch_stream_cancel,
         commands::plugin_http_request,
