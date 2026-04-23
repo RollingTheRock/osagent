@@ -28,6 +28,13 @@ from osagent_core.global_orchestrator import (
     GlobalTaskError,
     WORKFLOW_NGINX_CHECK_RESTART,
 )
+from osagent_core.guardian_orchestrator import (
+    GuardianOrchestrator,
+    GuardianTaskError,
+    DEFAULT_GUARDIAN_CHECK_INTERVAL_SECONDS,
+    DEFAULT_GUARDIAN_PROCESS_NAME,
+    DEFAULT_GUARDIAN_PROCESS_RUNTIME_SECONDS,
+)
 
 logging.basicConfig(
     level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s"
@@ -43,6 +50,7 @@ connection_registry: Optional[ConnectionRegistry] = None
 provider_registry: Optional[ProviderRegistry] = None
 resource_session_store: Optional[ResourceSessionStore] = None
 global_orchestrator: Optional[GlobalOrchestrator] = None
+guardian_orchestrator: Optional[GuardianOrchestrator] = None
 
 
 class IntentRequest(BaseModel):
@@ -223,6 +231,37 @@ class GlobalTaskEventsResponse(BaseModel):
     events: List[Dict[str, Any]]
 
 
+class GuardianPlanCreateRequest(BaseModel):
+    name: str = "guardian-dual-host-demo"
+    target_hosts: List[str] = ["localhost"]
+    process_name: str = DEFAULT_GUARDIAN_PROCESS_NAME
+    process_runtime_seconds: int = DEFAULT_GUARDIAN_PROCESS_RUNTIME_SECONDS
+    check_interval_seconds: int = DEFAULT_GUARDIAN_CHECK_INTERVAL_SECONDS
+    env_tag: str = "dev"
+    user: str = "osagent"
+    dry_run: bool = False
+    auto_start: bool = True
+    bootstrap_demo_process: bool = True
+
+
+class GuardianPlanActionRequest(BaseModel):
+    requested_by: str = "osagent"
+    note: Optional[str] = None
+
+
+class GuardianPlanResponse(BaseModel):
+    plan: Dict[str, Any]
+
+
+class GuardianPlanListResponse(BaseModel):
+    plans: List[Dict[str, Any]]
+
+
+class GuardianPlanEventsResponse(BaseModel):
+    plan_id: str
+    events: List[Dict[str, Any]]
+
+
 @app.post("/config/apikey")
 async def set_api_key(request: APIKeyRequest):
     global agent_loop
@@ -247,7 +286,8 @@ async def startup():
         connection_registry, \
         provider_registry, \
         resource_session_store, \
-        global_orchestrator
+        global_orchestrator, \
+        guardian_orchestrator
 
     home_dir = Path.home()
     tools_dir = home_dir / "dev" / "ttyd" / "tools"
@@ -269,7 +309,14 @@ async def startup():
     global_orchestrator = GlobalOrchestrator(
         registry, policy_client, exec_client, orchestrator
     )
+    guardian_orchestrator = GuardianOrchestrator(orchestrator)
     logger.info("osagent-core started")
+
+
+@app.on_event("shutdown")
+async def shutdown():
+    if guardian_orchestrator:
+        await guardian_orchestrator.shutdown()
 
 
 def _sync_runtime_hosts(
@@ -418,6 +465,14 @@ def _raise_global_task_error(error: GlobalTaskError) -> None:
     raise HTTPException(status_code=400, detail=error.message)
 
 
+def _raise_guardian_task_error(error: GuardianTaskError) -> None:
+    if error.code == "not_found":
+        raise HTTPException(status_code=404, detail=error.message)
+    if error.code in {"invalid_state"}:
+        raise HTTPException(status_code=409, detail=error.message)
+    raise HTTPException(status_code=400, detail=error.message)
+
+
 @app.post("/global-agent/plan", response_model=GlobalTaskResponse)
 async def global_agent_plan(request: GlobalPlanRequest):
     if not global_orchestrator:
@@ -443,6 +498,109 @@ async def global_agent_plan(request: GlobalPlanRequest):
         return GlobalTaskResponse(task=task)
     except GlobalTaskError as error:
         _raise_global_task_error(error)
+
+
+@app.post("/guardian-agent/plans", response_model=GuardianPlanResponse)
+async def guardian_agent_create_plan(request: GuardianPlanCreateRequest):
+    if not guardian_orchestrator:
+        raise HTTPException(status_code=503, detail="Service not ready")
+
+    _sync_runtime_hosts(
+        request.target_hosts,
+        request.env_tag,
+        request.dry_run,
+        None,
+    )
+
+    try:
+        plan = await guardian_orchestrator.create_plan(
+            name=request.name,
+            target_hosts=request.target_hosts,
+            process_name=request.process_name,
+            process_runtime_seconds=request.process_runtime_seconds,
+            check_interval_seconds=request.check_interval_seconds,
+            env_tag=request.env_tag,
+            user=request.user,
+            dry_run=request.dry_run,
+            auto_start=request.auto_start,
+            bootstrap_demo_process=request.bootstrap_demo_process,
+        )
+        return GuardianPlanResponse(plan=plan)
+    except GuardianTaskError as error:
+        _raise_guardian_task_error(error)
+
+
+@app.get("/guardian-agent/plans", response_model=GuardianPlanListResponse)
+async def guardian_agent_list_plans():
+    if not guardian_orchestrator:
+        raise HTTPException(status_code=503, detail="Service not ready")
+    return GuardianPlanListResponse(plans=await guardian_orchestrator.list_plans())
+
+
+@app.get("/guardian-agent/plans/{plan_id}", response_model=GuardianPlanResponse)
+async def guardian_agent_get_plan(plan_id: str):
+    if not guardian_orchestrator:
+        raise HTTPException(status_code=503, detail="Service not ready")
+    try:
+        plan = await guardian_orchestrator.get_plan(plan_id)
+        return GuardianPlanResponse(plan=plan)
+    except GuardianTaskError as error:
+        _raise_guardian_task_error(error)
+
+
+@app.get("/guardian-agent/plans/{plan_id}/events", response_model=GuardianPlanEventsResponse)
+async def guardian_agent_get_plan_events(plan_id: str):
+    if not guardian_orchestrator:
+        raise HTTPException(status_code=503, detail="Service not ready")
+    try:
+        events = await guardian_orchestrator.get_plan_events(plan_id)
+        return GuardianPlanEventsResponse(plan_id=plan_id, events=events)
+    except GuardianTaskError as error:
+        _raise_guardian_task_error(error)
+
+
+@app.post("/guardian-agent/plans/{plan_id}/start", response_model=GuardianPlanResponse)
+async def guardian_agent_start_plan(plan_id: str, request: GuardianPlanActionRequest):
+    if not guardian_orchestrator:
+        raise HTTPException(status_code=503, detail="Service not ready")
+
+    try:
+        plan = await guardian_orchestrator.get_plan(plan_id)
+    except GuardianTaskError as error:
+        _raise_guardian_task_error(error)
+
+    plan_input = plan.get("input", {})
+    _sync_runtime_hosts(
+        plan_input.get("target_hosts", ["localhost"]),
+        str(plan_input.get("env_tag", "dev")),
+        bool(plan_input.get("dry_run", False)),
+        None,
+    )
+
+    try:
+        updated = await guardian_orchestrator.start_plan(
+            plan_id,
+            requested_by=request.requested_by,
+            note=request.note,
+        )
+        return GuardianPlanResponse(plan=updated)
+    except GuardianTaskError as error:
+        _raise_guardian_task_error(error)
+
+
+@app.post("/guardian-agent/plans/{plan_id}/stop", response_model=GuardianPlanResponse)
+async def guardian_agent_stop_plan(plan_id: str, request: GuardianPlanActionRequest):
+    if not guardian_orchestrator:
+        raise HTTPException(status_code=503, detail="Service not ready")
+    try:
+        updated = await guardian_orchestrator.stop_plan(
+            plan_id,
+            requested_by=request.requested_by,
+            note=request.note,
+        )
+        return GuardianPlanResponse(plan=updated)
+    except GuardianTaskError as error:
+        _raise_guardian_task_error(error)
 
 
 @app.get("/global-agent/tasks", response_model=GlobalTaskListResponse)
