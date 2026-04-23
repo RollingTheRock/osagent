@@ -9,6 +9,7 @@
 //!
 //! - `local_list_shells` - 列出可用的 shell
 //! - `local_get_default_shell` - 获取默认 shell
+//! - `local_get_environment` - 获取本地主机环境信息
 //! - `local_create_terminal` - 创建本地终端会话
 //! - `local_close_terminal` - 关闭本地终端会话
 //! - `local_resize_terminal` - 调整终端大小
@@ -19,9 +20,11 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, State};
 
+use crate::local::detect_local_env;
 use crate::local::registry::LocalTerminalRegistry;
 use crate::local::session::{BackgroundSessionInfo, LocalTerminalInfo, SessionEvent};
 use crate::local::shell::{ShellInfo, default_shell, scan_shells};
+use crate::session::env_detector::RemoteEnvInfo;
 
 /// Global local terminal registry state
 pub struct LocalTerminalState {
@@ -114,6 +117,12 @@ pub async fn local_list_shells() -> Result<Vec<ShellInfo>, String> {
 #[tauri::command]
 pub async fn local_get_default_shell() -> Result<ShellInfo, String> {
     Ok(default_shell())
+}
+
+/// Detect local host environment
+#[tauri::command]
+pub async fn local_get_environment() -> Result<RemoteEnvInfo, String> {
+    Ok(detect_local_env())
 }
 
 /// Create a new local terminal session
