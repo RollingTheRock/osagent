@@ -9,6 +9,7 @@ const TUI_WORKDIR = '/home/rollingtherock/dev/ttyd-feature';
 const TUI_BOOT_COMMAND = `cd ${TUI_WORKDIR} && go run ./cmd/tui`;
 
 type EmbeddedTuiTerminalProps = {
+  defaultHost?: string;
   bootCommand?: string;
   workingDirectory?: string;
   afterBootInput?: string;
@@ -47,6 +48,7 @@ function encodeInput(input: string): number[] {
 }
 
 export function EmbeddedTuiTerminal({
+  defaultHost,
   bootCommand = TUI_BOOT_COMMAND,
   workingDirectory = TUI_WORKDIR,
   afterBootInput,
@@ -61,6 +63,7 @@ export function EmbeddedTuiTerminal({
   const [status, setStatus] = useState<'booting' | 'running' | 'closed' | 'error'>('booting');
   const [error, setError] = useState<string>('');
   const [shellLabel, setShellLabel] = useState<string>('local PTY');
+  const hostLabel = defaultHost?.trim() || 'localhost';
 
   useEffect(() => {
     const container = containerRef.current;
@@ -239,8 +242,11 @@ export function EmbeddedTuiTerminal({
   return (
     <div className="relative h-full min-h-0 overflow-hidden bg-[#050506]">
       <div className="h-full w-full" ref={containerRef} />
+      <div className="pointer-events-none absolute left-4 top-4 rounded-md border border-[#2e2e33] bg-[#111114]/85 px-3 py-1.5 text-xs text-[#a1a1aa] backdrop-blur-sm">
+        Host: <span className="text-[#f4f4f5]">{hostLabel}</span>
+      </div>
       {status !== 'running' ? (
-        <div className="pointer-events-none absolute inset-x-6 top-6 rounded-xl border border-[#2e2e33] bg-[#111114]/90 px-4 py-3 text-sm text-[#a1a1aa] backdrop-blur-sm">
+        <div className="pointer-events-none absolute inset-x-6 top-14 rounded-xl border border-[#2e2e33] bg-[#111114]/90 px-4 py-3 text-sm text-[#a1a1aa] backdrop-blur-sm">
           {status === 'error' ? error || 'Failed to launch osagent TUI' : `Starting ${shellLabel}…`}
         </div>
       ) : null}

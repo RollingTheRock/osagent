@@ -237,6 +237,7 @@ export const ConnectionHubList: React.FC = () => {
                 onOpenTerminal={() => handleOpenTerminal(conn.id)}
                 onOpenSftp={() => handleOpenSftp(conn.id)}
                 onOpenForwards={() => handleOpenForwards(conn.id)}
+                onOpenAgentTui={() => handleOpenAgentTui(conn.host)}
                 onToggleKeepAlive={() => handleToggleKeepAlive(conn.id, conn.keepAlive)}
                 onDisconnect={() => handleDisconnect(conn.id)}
               />

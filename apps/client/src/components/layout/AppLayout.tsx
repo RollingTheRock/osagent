@@ -42,6 +42,19 @@ const LauncherView = lazy(() => import('../launcher/LauncherView').then(m => ({ 
 const GlobalAgentPanel = lazy(() => import('../globalAgent/GlobalAgentPanel').then(m => ({ default: m.GlobalAgentPanel })));
 const ConnectionHub = lazy(() => import('../hub/ConnectionHub').then(m => ({ default: m.ConnectionHub })));
 const EmbeddedTuiTerminal = lazy(() => import('../../osagent/EmbeddedTuiTerminal').then(m => ({ default: m.EmbeddedTuiTerminal })));
+const TUI_WORKDIR = '/home/rollingtherock/dev/ttyd-feature';
+
+function shellQuote(value: string): string {
+  return `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
+function buildTuiBootCommand(defaultHost?: string): string {
+  const host = defaultHost?.trim();
+  if (!host) {
+    return `cd ${TUI_WORKDIR} && go run ./cmd/tui`;
+  }
+  return `cd ${TUI_WORKDIR} && go run ./cmd/tui -default-host ${shellQuote(host)}`;
+}
 
 // Loading fallback for lazy components
 const ViewLoader = () => {
@@ -434,7 +447,10 @@ export const AppLayout = () => {
                       <ErrorBoundary>
                         <Suspense fallback={<ViewLoader />}>
                           <EmbeddedTuiTerminal
-                            bootCommand={`cd /home/rollingtherock/dev/ttyd-feature && go run ./cmd/tui -default-host ${tab.metadata?.defaultHost || ''}`}
+                            defaultHost={typeof tab.metadata?.defaultHost === 'string' ? tab.metadata.defaultHost : undefined}
+                            bootCommand={buildTuiBootCommand(
+                              typeof tab.metadata?.defaultHost === 'string' ? tab.metadata.defaultHost : undefined
+                            )}
                           />
                         </Suspense>
                       </ErrorBoundary>
