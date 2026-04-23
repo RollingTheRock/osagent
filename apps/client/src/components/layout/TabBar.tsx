@@ -3,7 +3,7 @@
 
 import React, { useRef, useCallback, useState, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
-import { X, Terminal, FolderOpen, GitFork, RefreshCw, XCircle, WifiOff, Settings, Activity, Network, Plug, Square, HardDrive, LayoutList, Puzzle, Monitor, Copy, CirclePause, Bot, Bell } from 'lucide-react';
+import { X, Terminal, FolderOpen, GitFork, RefreshCw, XCircle, WifiOff, Settings, Activity, Network, Plug, Square, HardDrive, LayoutList, Puzzle, Monitor, Copy, CirclePause, Bot, Bell, Link2 } from 'lucide-react';
 import { useAppStore } from '../../store/appStore';
 import { useSessionTreeStore } from '../../store/sessionTreeStore';
 import { useReconnectOrchestratorStore } from '../../store/reconnectOrchestratorStore';
@@ -58,6 +58,10 @@ const TabIcon = ({ type }: { type: string }) => {
       return <Monitor className={iconClass} />;
     case 'ai_agent':
       return <Bot className={iconClass} />;
+    case 'osagent_tui':
+      return <Bot className={iconClass} />;
+    case 'hub':
+      return <Link2 className={iconClass} />;
     case 'activity':
     case 'notifications':
     case 'event_log':
@@ -134,6 +138,10 @@ const getTabTitle = (
     case 'notifications':
     case 'event_log':
       return t('tabs.activity');
+    case 'hub':
+      return 'Hub';
+    case 'osagent_tui':
+      return tab.title || 'Agent';
     case 'plugin':
       if (tab.pluginTabId) {
         return resolvePluginTabTitle(tab.pluginTabId) || tab.title;

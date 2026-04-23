@@ -96,7 +96,7 @@ interface AppStore {
   setNetworkOnline: (online: boolean) => void;
   
   // Actions - Tabs
-  createTab: (type: TabType, sessionId?: string, options?: { nodeId?: string; skipFocus?: boolean }) => void;
+  createTab: (type: TabType, sessionId?: string, options?: { nodeId?: string; skipFocus?: boolean; metadata?: Record<string, unknown> }) => void;
   /**
    * 关闭标签页并执行完整的清理
    * 
@@ -673,8 +673,17 @@ export const useAppStore = create<AppStore>((set, get) => ({
     }
 
     // Handle global/singleton tabs
-    if (type === 'settings' || type === 'connection_monitor' || type === 'connection_pool' || type === 'topology' || type === 'file_manager' || type === 'session_manager' || type === 'plugin_manager' || type === 'graphics' || type === 'launcher' || type === 'ai_agent' || type === 'activity') {
-      const existingTab = get().tabs.find(t => t.type === type);
+    if (type === 'settings' || type === 'connection_monitor' || type === 'connection_pool' || type === 'topology' || type === 'file_manager' || type === 'session_manager' || type === 'plugin_manager' || type === 'graphics' || type === 'launcher' || type === 'ai_agent' || type === 'activity' || type === 'hub' || type === 'osagent_tui') {
+      // For osagent_tui, dedup by defaultHost within metadata
+      const existingTab = get().tabs.find(t => {
+        if (t.type !== type) return false;
+        if (type === 'osagent_tui') {
+          const existingHost = t.metadata?.defaultHost as string | undefined;
+          const newHost = options?.metadata?.defaultHost as string | undefined;
+          return existingHost === newHost;
+        }
+        return true;
+      });
       if (existingTab) {
         if (!options?.skipFocus) set({ activeTabId: existingTab.id });
         return;
@@ -713,13 +722,21 @@ export const useAppStore = create<AppStore>((set, get) => ({
       } else if (type === 'activity') {
         title = i18n.t('tabs.activity', 'Activity');
         icon = '🔔';
+      } else if (type === 'hub') {
+        title = i18n.t('sidebar.hub', 'Hub');
+        icon = '🏠';
+      } else if (type === 'osagent_tui') {
+        const host = (options?.metadata?.defaultHost as string) || 'Agent';
+        title = `Agent: ${host}`;
+        icon = '🤖';
       }
 
       const newTab: Tab = {
         id: crypto.randomUUID(),
         type,
         title,
-        icon
+        icon,
+        ...(options?.metadata ? { metadata: options.metadata } : {}),
       };
 
       set((state) => ({

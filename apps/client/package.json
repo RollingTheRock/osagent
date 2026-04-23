@@ -136,6 +136,7 @@
     "@vitejs/plugin-react": "^4.6.0",
     "autoprefixer": "^10.4.23",
     "jsdom": "^29.0.1",
+    "playwright-core": "^1.59.1",
     "postcss": "^8.5.10",
     "tailwindcss": "^4.1.18",
     "typescript": "~5.9.3",

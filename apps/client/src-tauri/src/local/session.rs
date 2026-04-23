@@ -19,6 +19,7 @@ use std::sync::{Arc, MutexGuard};
 use tokio::sync::{broadcast, mpsc};
 use uuid::Uuid;
 
+use crate::local::local_env::detect_local_env;
 use crate::local::pty::{PtyConfig, PtyError, PtyHandle};
 use crate::local::shell::ShellInfo;
 use crate::session::scroll_buffer::{ScrollBuffer, TerminalLine};
@@ -338,6 +339,7 @@ impl LocalTerminalSession {
             running: self.is_running(),
             created_at: self.created_at.to_rfc3339(),
             detached: self.is_detached(),
+            remote_env: Some(detect_local_env()),
         }
     }
 
@@ -461,10 +463,14 @@ pub struct BackgroundSessionInfo {
     pub detached_secs: u64,
     /// Number of lines in the scroll buffer
     pub buffer_lines: usize,
+    /// Local OS environment info (same format as SSH remote env)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote_env: Option<crate::session::env_detector::RemoteEnvInfo>,
 }
 
 /// Serializable session info for frontend
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct LocalTerminalInfo {
     pub id: String,
     pub shell: ShellInfo,
@@ -475,6 +481,9 @@ pub struct LocalTerminalInfo {
     /// Whether this session is detached (running in background)
     #[serde(default)]
     pub detached: bool,
+    /// Local OS environment info (same format as SSH remote env)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote_env: Option<crate::session::env_detector::RemoteEnvInfo>,
 }
 
 /// Find a safe UTF-8 boundary in a byte slice.

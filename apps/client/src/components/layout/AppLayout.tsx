@@ -4,7 +4,8 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Panel, Group as PanelGroup } from 'react-resizable-panels';
-import { Sidebar } from './Sidebar';
+import { LeftSidebar } from './LeftSidebar';
+import { RightSideBar } from './RightSideBar';
 import { AiSidebar } from './AiSidebar';
 import { ErrorBoundary } from '../ErrorBoundary';
 import { ActivityPanel } from './ActivityPanel';
@@ -39,6 +40,8 @@ const SessionManagerPanel = lazy(() => import('../sessionManager').then(m => ({ 
 const GraphicsView = lazy(() => import('../graphics/GraphicsView').then(m => ({ default: m.GraphicsView })));
 const LauncherView = lazy(() => import('../launcher/LauncherView').then(m => ({ default: m.LauncherView })));
 const GlobalAgentPanel = lazy(() => import('../globalAgent/GlobalAgentPanel').then(m => ({ default: m.GlobalAgentPanel })));
+const ConnectionHub = lazy(() => import('../hub/ConnectionHub').then(m => ({ default: m.ConnectionHub })));
+const EmbeddedTuiTerminal = lazy(() => import('../../osagent/EmbeddedTuiTerminal').then(m => ({ default: m.EmbeddedTuiTerminal })));
 
 // Loading fallback for lazy components
 const ViewLoader = () => {
@@ -271,8 +274,8 @@ export const AppLayout = () => {
 
       {/* Main horizontal layout */}
       <div className="flex flex-1 min-h-0 overflow-hidden">
-      {/* Sidebar — hidden in zen mode */}
-      {!zenMode && <Sidebar />}
+      {/* Left Sidebar — hidden in zen mode */}
+      {!zenMode && <LeftSidebar />}
 
       {/* Main Content */}
       <div className="flex-1 flex flex-col min-w-0 min-h-0">
@@ -410,11 +413,29 @@ export const AppLayout = () => {
                       </Suspense>
                     </TabBgWrapper>
                   )}
+                  {tab.type === 'hub' && (
+                    <TabBgWrapper tabType="hub">
+                      <Suspense fallback={<ViewLoader />}>
+                        <ConnectionHub />
+                      </Suspense>
+                    </TabBgWrapper>
+                  )}
                   {tab.type === 'ai_agent' && (
                     <TabBgWrapper tabType="ai_agent">
                       <ErrorBoundary>
                         <Suspense fallback={<ViewLoader />}>
                           <GlobalAgentPanel />
+                        </Suspense>
+                      </ErrorBoundary>
+                    </TabBgWrapper>
+                  )}
+                  {tab.type === 'osagent_tui' && (
+                    <TabBgWrapper tabType="osagent_tui">
+                      <ErrorBoundary>
+                        <Suspense fallback={<ViewLoader />}>
+                          <EmbeddedTuiTerminal
+                            bootCommand={`cd /home/rollingtherock/dev/ttyd-feature && go run ./cmd/tui -default-host ${tab.metadata?.defaultHost || ''}`}
+                          />
                         </Suspense>
                       </ErrorBoundary>
                     </TabBgWrapper>
@@ -439,6 +460,9 @@ export const AppLayout = () => {
 
       {/* AI Sidebar - Right side (hidden in zen mode) */}
       {!zenMode && <AiSidebar />}
+
+      {/* Right Side Bar - Global navigation (hidden in zen mode) */}
+      {!zenMode && <RightSideBar />}
       </div>
 
       {/* Zen mode hint overlay */}
