@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"flag"
@@ -19,6 +20,7 @@ import (
 	"github.com/osagent/osagent/internal/config"
 	"github.com/osagent/osagent/internal/protocol"
 	"golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/agent"
 	"golang.org/x/crypto/ssh/knownhosts"
 )
 
@@ -36,15 +38,21 @@ const (
 	sshHandshakeTimeout   = 10 * time.Second
 	keepAliveInterval     = 30 * time.Second
 	connectionCooldown    = 30 * time.Second
+	guiRPCDialTimeout     = 2 * time.Second
+	defaultGUIRPCAttempts = 3
 )
 
 type Executor struct {
-	mu        sync.Mutex
-	conns     map[string]*ManagedConn
-	sshCfg    *ssh_config.Config
-	logger    *slog.Logger
-	homeDir   string
-	configDir string
+	mu               sync.Mutex
+	conns            map[string]*ManagedConn
+	sshCfg           *ssh_config.Config
+	logger           *slog.Logger
+	homeDir          string
+	configDir        string
+	guiSocket        string
+	useGUI           bool
+	allowSSHFallback bool
+	guiRPCAttempts   int
 }
 
 type ManagedConn struct {
@@ -64,6 +72,33 @@ type ExecTask struct {
 	resultCh chan protocol.HostResult
 }
 
+type guiRPCRequest struct {
+	ID     int64                  `json:"id"`
+	Method string                 `json:"method"`
+	Params map[string]interface{} `json:"params"`
+}
+
+type guiRPCResponse struct {
+	ID     int64           `json:"id"`
+	Result *guiExecResult  `json:"result,omitempty"`
+	Error  *guiRPCErrorObj `json:"error,omitempty"`
+}
+
+type guiRPCErrorObj struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+}
+
+type guiExecResult struct {
+	Host       string `json:"host"`
+	Status     string `json:"status"`
+	ExitCode   int32  `json:"exit_code"`
+	Stdout     string `json:"stdout"`
+	Stderr     string `json:"stderr"`
+	DurationMs int64  `json:"duration_ms"`
+	Summary    string `json:"summary"`
+}
+
 func NewExecutor(logger *slog.Logger) (*Executor, error) {
 	homeDir, err := os.UserHomeDir()
 	if err != nil {
@@ -71,6 +106,15 @@ func NewExecutor(logger *slog.Logger) (*Executor, error) {
 	}
 
 	configDir := filepath.Join(homeDir, ".config", "osagent")
+	guiSocket := os.Getenv("OSAGENT_GUI_SOCKET")
+	if guiSocket == "" {
+		guiSocket = filepath.Join(homeDir, ".osagent", "oxt.sock")
+	}
+	disableGUIPool := strings.EqualFold(os.Getenv("OSAGENT_DISABLE_GUI_POOL"), "1") ||
+		strings.EqualFold(os.Getenv("OSAGENT_DISABLE_GUI_POOL"), "true")
+	allowSSHFallback := strings.EqualFold(os.Getenv("OSAGENT_ALLOW_SSH_FALLBACK"), "1") ||
+		strings.EqualFold(os.Getenv("OSAGENT_ALLOW_SSH_FALLBACK"), "true")
+	guiRPCAttempts := parsePositiveIntEnv("OSAGENT_GUI_RPC_ATTEMPTS", defaultGUIRPCAttempts)
 
 	sshCfg, err := loadSSHConfig(homeDir)
 	if err != nil {
@@ -79,12 +123,34 @@ func NewExecutor(logger *slog.Logger) (*Executor, error) {
 	}
 
 	return &Executor{
-		conns:     make(map[string]*ManagedConn),
-		sshCfg:    sshCfg,
-		logger:    logger,
-		homeDir:   homeDir,
-		configDir: configDir,
+		conns:            make(map[string]*ManagedConn),
+		sshCfg:           sshCfg,
+		logger:           logger,
+		homeDir:          homeDir,
+		configDir:        configDir,
+		guiSocket:        guiSocket,
+		useGUI:           !disableGUIPool,
+		allowSSHFallback: allowSSHFallback,
+		guiRPCAttempts:   guiRPCAttempts,
 	}, nil
+}
+
+func parsePositiveIntEnv(key string, defaultValue int) int {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return defaultValue
+	}
+	value := 0
+	for _, r := range raw {
+		if r < '0' || r > '9' {
+			return defaultValue
+		}
+		value = value*10 + int(r-'0')
+	}
+	if value <= 0 {
+		return defaultValue
+	}
+	return value
 }
 
 func loadSSHConfig(homeDir string) (*ssh_config.Config, error) {
@@ -219,7 +285,13 @@ func (e *Executor) connectSSH(conn *ManagedConn) error {
 		if agentConn, err := net.Dial("unix", sshAuthSock); err == nil {
 			defer agentConn.Close()
 			e.logger.Info("ssh-agent available", "sock", sshAuthSock)
+			agentClient := agent.NewClient(agentConn)
+			authMethods = append(authMethods, ssh.PublicKeysCallback(agentClient.Signers))
 		}
+	}
+
+	if len(authMethods) == 0 {
+		return fmt.Errorf("no SSH auth methods available for host %s", host)
 	}
 
 	sshConfig := &ssh.ClientConfig{
@@ -505,6 +577,207 @@ func (c *ManagedConn) executeSSH(task *ExecTask) protocol.HostResult {
 	return result
 }
 
+func (e *Executor) shouldTryGUIPool(host string) bool {
+	return e.useGUI && host != "" && host != "localhost"
+}
+
+func (e *Executor) executeViaGUIPool(
+	cmd protocol.HostCommand,
+	dryRun bool,
+) (protocol.HostResult, bool, string) {
+	if !e.shouldTryGUIPool(cmd.Host) {
+		return protocol.HostResult{}, false, ""
+	}
+
+	timeoutMs := cmd.TimeoutMs
+	if timeoutMs <= 0 {
+		timeoutMs = 30000
+	}
+
+	req := guiRPCRequest{
+		ID:     time.Now().UnixNano(),
+		Method: "run_remote_exec",
+		Params: map[string]interface{}{
+			"host":        cmd.Host,
+			"argv":        cmd.Argv,
+			"sudo":        cmd.Sudo,
+			"timeout_ms":  timeoutMs,
+			"working_dir": cmd.WorkingDir,
+			"env":         cmd.Env,
+			"dry_run":     dryRun,
+		},
+	}
+
+	attempts := e.guiRPCAttempts
+	if attempts <= 0 {
+		attempts = defaultGUIRPCAttempts
+	}
+
+	var (
+		resp    *guiRPCResponse
+		err     error
+		lastErr error
+	)
+	for attempt := 1; attempt <= attempts; attempt++ {
+		resp, err = e.callGUIRPC(req, timeoutMs)
+		if err == nil {
+			break
+		}
+		lastErr = err
+		e.logger.Warn(
+			"GUI pool RPC attempt failed",
+			"host",
+			cmd.Host,
+			"attempt",
+			attempt,
+			"max_attempts",
+			attempts,
+			"error",
+			err,
+		)
+		if attempt < attempts {
+			time.Sleep(time.Duration(attempt) * 150 * time.Millisecond)
+		}
+	}
+	if err != nil {
+		return protocol.HostResult{}, false, fmt.Sprintf(
+			"gui-pool unavailable after %d attempt(s): %v",
+			attempts,
+			lastErr,
+		)
+	}
+
+	if resp.Error != nil {
+		if resp.Error.Code == -32601 || resp.Error.Code == 1001 {
+			return protocol.HostResult{}, false, fmt.Sprintf(
+				"gui-pool unavailable (code=%d): %s",
+				resp.Error.Code,
+				resp.Error.Message,
+			)
+		}
+		return protocol.HostResult{
+			Host:    cmd.Host,
+			Status:  "connect_failed",
+			Stderr:  resp.Error.Message,
+			Summary: fmt.Sprintf("gui-pool rpc error: %s", resp.Error.Message),
+		}, true, ""
+	}
+
+	if resp.Result == nil {
+		return protocol.HostResult{
+			Host:    cmd.Host,
+			Status:  "connect_failed",
+			Stderr:  "empty GUI RPC result",
+			Summary: "failed: connect_failed",
+		}, true, ""
+	}
+
+	result := protocol.HostResult{
+		Host:       resp.Result.Host,
+		Status:     resp.Result.Status,
+		ExitCode:   resp.Result.ExitCode,
+		Stdout:     resp.Result.Stdout,
+		Stderr:     resp.Result.Stderr,
+		DurationMs: resp.Result.DurationMs,
+		Summary:    resp.Result.Summary,
+	}
+	if result.Host == "" {
+		result.Host = cmd.Host
+	}
+	if result.Status == "" {
+		result.Status = "connect_failed"
+	}
+	if result.Summary == "" {
+		if result.Status == "ok" {
+			result.Summary = fmt.Sprintf("completed in %dms", result.DurationMs)
+		} else {
+			result.Summary = fmt.Sprintf("failed: %s", result.Status)
+		}
+	}
+
+	return result, true, ""
+}
+
+func (e *Executor) callGUIRPC(
+	req guiRPCRequest,
+	timeoutMs int32,
+) (*guiRPCResponse, error) {
+	conn, err := net.DialTimeout("unix", e.guiSocket, guiRPCDialTimeout)
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+
+	deadline := time.Now().Add(time.Duration(timeoutMs)*time.Millisecond + 2*time.Second)
+	_ = conn.SetDeadline(deadline)
+
+	payload, err := json.Marshal(req)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := conn.Write(append(payload, '\n')); err != nil {
+		return nil, err
+	}
+
+	line, err := bufio.NewReader(conn).ReadBytes('\n')
+	if err != nil {
+		return nil, err
+	}
+
+	var resp guiRPCResponse
+	if err := json.Unmarshal(line, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
+func (e *Executor) executeCommand(cmd protocol.HostCommand, dryRun bool) protocol.HostResult {
+	if e.shouldTryGUIPool(cmd.Host) {
+		guiResult, handled, unavailableReason := e.executeViaGUIPool(cmd, dryRun)
+		if handled {
+			return guiResult
+		}
+		if !e.allowSSHFallback {
+			reason := unavailableReason
+			if strings.TrimSpace(reason) == "" {
+				reason = "GUI pool is required but unavailable"
+			}
+			return protocol.HostResult{
+				Host:    cmd.Host,
+				Status:  "connect_failed",
+				Stderr:  reason,
+				Summary: fmt.Sprintf("connect failed: %s", reason),
+			}
+		}
+		e.logger.Warn(
+			"GUI pool unavailable; falling back to direct SSH",
+			"host",
+			cmd.Host,
+			"reason",
+			unavailableReason,
+		)
+	}
+
+	conn, err := e.getOrCreateConn(cmd.Host)
+	if err != nil {
+		return protocol.HostResult{
+			Host:    cmd.Host,
+			Status:  "connect_failed",
+			Stderr:  err.Error(),
+			Summary: fmt.Sprintf("connect failed: %v", err),
+		}
+	}
+
+	task := &ExecTask{
+		command:  cmd,
+		dryRun:   dryRun,
+		resultCh: make(chan protocol.HostResult, 1),
+	}
+
+	conn.workerCh <- task
+	return <-task.resultCh
+}
+
 func (e *Executor) Execute(req *protocol.ExecRequest) *protocol.ExecResponse {
 	resp := &protocol.ExecResponse{
 		RequestID: req.RequestID,
@@ -525,30 +798,8 @@ func (e *Executor) Execute(req *protocol.ExecRequest) *protocol.ExecResponse {
 
 	if req.ExecutionMode == "sequential" {
 		for _, cmd := range req.Commands {
-			conn, err := e.getOrCreateConn(cmd.Host)
-			if err != nil {
-				resp.Results = append(resp.Results, protocol.HostResult{
-					Host:    cmd.Host,
-					Status:  "connect_failed",
-					Stderr:  err.Error(),
-					Summary: fmt.Sprintf("connect failed: %v", err),
-				})
-				continue
-			}
-
-			task := &ExecTask{
-				command:  cmd,
-				dryRun:   req.DryRun,
-				resultCh: make(chan protocol.HostResult, 1),
-			}
-
-			conn.workerCh <- task
-			result := <-task.resultCh
+			result := e.executeCommand(cmd, req.DryRun)
 			resp.Results = append(resp.Results, result)
-
-			if result.Status != "ok" {
-				break
-			}
 		}
 	} else {
 		var wg sync.WaitGroup
@@ -558,27 +809,7 @@ func (e *Executor) Execute(req *protocol.ExecRequest) *protocol.ExecResponse {
 			wg.Add(1)
 			go func(cmd protocol.HostCommand) {
 				defer wg.Done()
-
-				conn, err := e.getOrCreateConn(cmd.Host)
-				if err != nil {
-					resultCh <- protocol.HostResult{
-						Host:    cmd.Host,
-						Status:  "connect_failed",
-						Stderr:  err.Error(),
-						Summary: fmt.Sprintf("connect failed: %v", err),
-					}
-					return
-				}
-
-				task := &ExecTask{
-					command:  cmd,
-					dryRun:   req.DryRun,
-					resultCh: make(chan protocol.HostResult, 1),
-				}
-
-				conn.workerCh <- task
-				result := <-task.resultCh
-				resultCh <- result
+				resultCh <- e.executeCommand(cmd, req.DryRun)
 			}(cmd)
 		}
 

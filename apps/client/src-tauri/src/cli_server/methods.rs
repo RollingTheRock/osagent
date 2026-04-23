@@ -9,6 +9,7 @@
 
 use serde_json::{Value, json};
 use std::sync::Arc;
+use std::time::Instant;
 use tauri::Manager;
 use tokio::io::AsyncWriteExt;
 use tokio::sync::mpsc;
@@ -21,10 +22,11 @@ use crate::commands::{HealthRegistry, ProfilerRegistry};
 use crate::config::ssh_config::parse_ssh_config;
 use crate::config::{CONFIG_VERSION, SavedAuth, SavedConnection};
 use crate::router::NodeRouter;
+use crate::session::SessionConfig;
 use crate::session::SessionRegistry;
 use crate::sftp::progress::DummyProgressStore;
 use crate::sftp::session::SftpRegistry;
-use crate::ssh::{ExtendedSessionHandle, SessionCommand, SshConnectionRegistry};
+use crate::ssh::{ConnectionState, ExtendedSessionHandle, SessionCommand, SshConnectionRegistry};
 use crate::state::{AiChatStore, ConversationMeta, PersistedMessage};
 
 const CLI_API_CURRENT_VERSION: u64 = 2;
@@ -41,6 +43,7 @@ pub async fn dispatch(
         "list_saved_connections" => list_saved_connections(app).await,
         "list_sessions" => list_sessions(app).await,
         "list_active_connections" => list_active_connections(app).await,
+        "run_remote_exec" => run_remote_exec(app, params).await,
         "list_forwards" => list_forwards(app, params).await,
         "health" => health(app, params).await,
         "disconnect" => disconnect(app, params).await,
@@ -219,6 +222,294 @@ async fn list_active_connections(app: &tauri::AppHandle) -> Result<Value, (i32, 
         .collect();
 
     Ok(json!(result))
+}
+
+async fn run_remote_exec(app: &tauri::AppHandle, params: Value) -> Result<Value, (i32, String)> {
+    let host = params.get("host").and_then(|v| v.as_str()).ok_or((
+        protocol::ERR_INVALID_PARAMS,
+        "Missing required parameter: host".to_string(),
+    ))?;
+
+    let argv = params
+        .get("argv")
+        .and_then(|v| v.as_array())
+        .ok_or((
+            protocol::ERR_INVALID_PARAMS,
+            "Missing required parameter: argv".to_string(),
+        ))?
+        .iter()
+        .map(|item| {
+            item.as_str().map(|value| value.to_string()).ok_or((
+                protocol::ERR_INVALID_PARAMS,
+                "argv must be an array of strings".to_string(),
+            ))
+        })
+        .collect::<Result<Vec<String>, (i32, String)>>()?;
+
+    if argv.is_empty() {
+        return Err((
+            protocol::ERR_INVALID_PARAMS,
+            "argv must not be empty".to_string(),
+        ));
+    }
+
+    let sudo = params
+        .get("sudo")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let dry_run = params
+        .get("dry_run")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let timeout_ms = params
+        .get("timeout_ms")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(30_000)
+        .clamp(1_000, 900_000);
+    let timeout_secs = timeout_ms.div_ceil(1000);
+    let working_dir = params
+        .get("working_dir")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
+        .filter(|s| !s.is_empty());
+
+    let mut env_pairs: Vec<(String, String)> = Vec::new();
+    if let Some(env_obj) = params.get("env").and_then(|v| v.as_object()) {
+        for (key, value) in env_obj {
+            let value_str = value.as_str().ok_or((
+                protocol::ERR_INVALID_PARAMS,
+                "env values must be strings".to_string(),
+            ))?;
+            if !is_valid_env_key(key) {
+                return Err((
+                    protocol::ERR_INVALID_PARAMS,
+                    format!("Invalid env key: {key}"),
+                ));
+            }
+            env_pairs.push((key.clone(), value_str.to_string()));
+        }
+    }
+
+    let registry = app.try_state::<Arc<SshConnectionRegistry>>().ok_or((
+        protocol::ERR_INTERNAL,
+        "SSH connection registry not initialized".to_string(),
+    ))?;
+
+    let connections = registry.inner().list_connections().await;
+    let mut active_connection_id: Option<String> = None;
+    let mut idle_connection_id: Option<String> = None;
+
+    for connection in connections.iter().filter(|c| c.host == host) {
+        match &connection.state {
+            ConnectionState::Active => {
+                active_connection_id = Some(connection.id.clone());
+                break;
+            }
+            ConnectionState::Idle => {
+                if idle_connection_id.is_none() {
+                    idle_connection_id = Some(connection.id.clone());
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let connection_id = if let Some(existing_id) = active_connection_id.or(idle_connection_id) {
+        existing_id
+    } else {
+        auto_connect_saved_host(app, registry.inner().clone(), host).await?
+    };
+
+    let controller = registry.get_handle_controller(&connection_id).ok_or((
+        protocol::ERR_NOT_CONNECTED,
+        format!("Pooled SSH connection is unavailable: {connection_id}"),
+    ))?;
+
+    let mut command = String::new();
+    if !env_pairs.is_empty() {
+        let env_prefix = env_pairs
+            .iter()
+            .map(|(key, value)| format!("{key}={}", shell_escape_token(value)))
+            .collect::<Vec<String>>()
+            .join(" ");
+        command.push_str(&env_prefix);
+        command.push(' ');
+    }
+    if sudo {
+        command.push_str("sudo -n ");
+    }
+    command.push_str(
+        &argv
+            .iter()
+            .map(|item| shell_escape_token(item))
+            .collect::<Vec<String>>()
+            .join(" "),
+    );
+
+    if dry_run {
+        return Ok(json!({
+            "host": host,
+            "status": "ok",
+            "exit_code": 0,
+            "stdout": "",
+            "stderr": "",
+            "duration_ms": 0,
+            "summary": format!("[dry-run][gui-pool:{connection_id}] would execute: [{command}]"),
+            "connection_id": connection_id,
+        }));
+    }
+
+    let started_at = Instant::now();
+    match crate::commands::ide::exec_command_inner(
+        controller,
+        command.clone(),
+        working_dir,
+        Some(timeout_secs),
+    )
+    .await
+    {
+        Ok(exec_result) => {
+            let duration_ms = started_at.elapsed().as_millis() as i64;
+            let exit_code = exec_result
+                .exit_code
+                .map(|code| code as i32)
+                .unwrap_or_else(|| {
+                    if exec_result.stderr.trim().is_empty() {
+                        0
+                    } else {
+                        1
+                    }
+                });
+            let status = if exit_code == 0 {
+                "ok"
+            } else {
+                "non_zero_exit"
+            };
+            let summary = if status == "ok" {
+                format!("completed via gui-pool in {duration_ms}ms")
+            } else {
+                format!("failed: {status}")
+            };
+            Ok(json!({
+                "host": host,
+                "status": status,
+                "exit_code": exit_code,
+                "stdout": exec_result.stdout,
+                "stderr": exec_result.stderr,
+                "duration_ms": duration_ms,
+                "summary": summary,
+                "connection_id": connection_id,
+            }))
+        }
+        Err(error_message) => Ok(json!({
+            "host": host,
+            "status": "connect_failed",
+            "exit_code": 0,
+            "stdout": "",
+            "stderr": error_message,
+            "duration_ms": started_at.elapsed().as_millis() as i64,
+            "summary": "failed: connect_failed",
+            "connection_id": connection_id,
+        })),
+    }
+}
+
+fn shell_escape_token(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+async fn auto_connect_saved_host(
+    app: &tauri::AppHandle,
+    registry: Arc<SshConnectionRegistry>,
+    host: &str,
+) -> Result<String, (i32, String)> {
+    let config_state = app
+        .try_state::<Arc<ConfigState>>()
+        .ok_or((protocol::ERR_INTERNAL, "Config not initialized".to_string()))?;
+    let config = config_state.get_config_snapshot();
+
+    let saved = config
+        .connections
+        .iter()
+        .find(|conn| conn.host == host || conn.name.eq_ignore_ascii_case(host) || conn.id == host)
+        .cloned()
+        .ok_or((
+            protocol::ERR_NOT_CONNECTED,
+            format!("No active pooled SSH connection or saved config for host: {host}"),
+        ))?;
+
+    let auth = saved_auth_to_runtime_auth(&saved.auth).map_err(|message| {
+        (
+            protocol::ERR_NOT_CONNECTED,
+            format!("Saved connection for host {host} is not auto-connectable: {message}"),
+        )
+    })?;
+
+    let session_config = SessionConfig {
+        host: saved.host.clone(),
+        port: saved.port,
+        username: saved.username.clone(),
+        auth,
+        name: Some(saved.name.clone()),
+        color: saved.color.clone(),
+        cols: 80,
+        rows: 24,
+        agent_forwarding: saved.options.agent_forwarding,
+        trust_host_key: Some(true),
+        expected_host_key_fingerprint: None,
+    };
+
+    registry.connect(session_config).await.map_err(|error| {
+        (
+            protocol::ERR_NOT_CONNECTED,
+            format!("Auto-connect failed for host {host}: {error}"),
+        )
+    })
+}
+
+fn saved_auth_to_runtime_auth(saved_auth: &SavedAuth) -> Result<crate::ssh::AuthMethod, String> {
+    match saved_auth {
+        SavedAuth::Agent => Ok(crate::ssh::AuthMethod::Agent),
+        SavedAuth::Key {
+            key_path,
+            has_passphrase,
+            ..
+        } => {
+            if *has_passphrase {
+                Err("key passphrase is required".to_string())
+            } else {
+                Ok(crate::ssh::AuthMethod::key(key_path.clone(), None))
+            }
+        }
+        SavedAuth::Certificate {
+            key_path,
+            cert_path,
+            has_passphrase,
+            ..
+        } => {
+            if *has_passphrase {
+                Err("certificate key passphrase is required".to_string())
+            } else {
+                Ok(crate::ssh::AuthMethod::certificate(
+                    key_path.clone(),
+                    cert_path.clone(),
+                    None,
+                ))
+            }
+        }
+        SavedAuth::Password { .. } => {
+            Err("password auth requires GUI interactive flow".to_string())
+        }
+    }
+}
+
+fn is_valid_env_key(key: &str) -> bool {
+    let mut chars = key.chars();
+    match chars.next() {
+        Some(ch) if ch == '_' || ch.is_ascii_alphabetic() => {}
+        _ => return false,
+    }
+    chars.all(|ch| ch == '_' || ch.is_ascii_alphanumeric())
 }
 
 /// List port forwards, optionally filtered by session_id.

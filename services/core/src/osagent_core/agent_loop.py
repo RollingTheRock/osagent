@@ -1,6 +1,7 @@
 import json
 import logging
 import os
+import threading
 import time
 from typing import Any, Dict, List, Optional
 
@@ -27,6 +28,27 @@ class AgentLoop:
         self.policy = policy_client
         self.exec = exec_client
         self.sessions: Dict[str, List[Dict]] = {}
+        self.plan_max_concurrent = max(
+            1, int(os.getenv("OSAGENT_PLAN_MAX_CONCURRENT", "12"))
+        )
+        self.exec_max_concurrent = max(
+            1, int(os.getenv("OSAGENT_EXEC_MAX_CONCURRENT", "6"))
+        )
+        self.plan_acquire_timeout_seconds = max(
+            1.0, float(os.getenv("OSAGENT_PLAN_ACQUIRE_TIMEOUT_SECONDS", "20"))
+        )
+        self.exec_acquire_timeout_seconds = max(
+            1.0, float(os.getenv("OSAGENT_EXEC_ACQUIRE_TIMEOUT_SECONDS", "30"))
+        )
+        self.exec_retry_max = max(0, int(os.getenv("OSAGENT_EXEC_RETRY_MAX", "1")))
+        self._plan_semaphore = threading.Semaphore(self.plan_max_concurrent)
+        self._exec_semaphore = threading.Semaphore(self.exec_max_concurrent)
+        logger.info(
+            "AgentLoop configured plan_max_concurrent=%s exec_max_concurrent=%s exec_retry_max=%s",
+            self.plan_max_concurrent,
+            self.exec_max_concurrent,
+            self.exec_retry_max,
+        )
 
     def process(
         self,
@@ -48,7 +70,7 @@ class AgentLoop:
         context.append({"role": "user", "content": text, "timestamp": time.time()})
 
         # 3. LLM reasoning with full context
-        reasoning = self._reason(text, context, target_hosts)
+        reasoning = self._reason_with_limit(text, context, target_hosts)
 
         if not reasoning:
             return self._error_response(request_id, "Agent reasoning failed")
@@ -148,38 +170,185 @@ User: "rm -rf /"
 User: "{text}"
 Output:"""
 
+        trace_id = f"reason_{int(time.time() * 1000)}"
         try:
-            result = self.llm._chat_completion(prompt, timeout=60)
-            if result:
-                parsed = json.loads(result)
-                if "strategy" in parsed:
-                    if parsed["strategy"] == "chat" and parsed.get(
+            parsed = self.llm.chat_json_completion(
+                prompt=prompt, timeout=60, trace_id=trace_id
+            )
+            if parsed:
+                normalized = self._normalize_reasoning_payload(parsed)
+                if normalized:
+                    if normalized["strategy"] == "chat" and normalized.get(
                         "chat_response", ""
                     ).startswith("I understand"):
                         logger.info(
-                            "LLM returned generic chat response, falling back to local reasoning"
+                            "LLM returned generic chat response, falling back to local reasoning trace_id=%s",
+                            trace_id,
                         )
                         return self._local_reason(text)
-                    return parsed
-                if "commands" in parsed:
-                    return {
-                        "is_dangerous": False,
-                        "strategy": "command",
-                        "reasoning": "User wants to check disk usage",
-                        "command": {
-                            "argv": ["df", "-h"],
-                            "explanation": "Show disk usage in human-readable format",
-                        },
-                        "steps": [],
-                        "chat_response": "",
-                    }
-                logger.warning(f"LLM response missing strategy: {parsed}")
-        except json.JSONDecodeError as e:
-            logger.error(f"LLM response JSON parse failed: {e}")
+                    return normalized
+                logger.warning(
+                    "LLM response schema invalid trace_id=%s payload=%s",
+                    trace_id,
+                    parsed,
+                )
+            else:
+                logger.warning(
+                    "LLM reasoning returned no structured payload trace_id=%s", trace_id
+                )
         except Exception as e:
-            logger.error(f"LLM reasoning failed: {e}")
+            logger.error(f"LLM reasoning failed trace_id={trace_id}: {e}")
 
-        return self._local_reason(text)
+        fallback = self._local_reason(text)
+        fallback["reasoning"] = (
+            f"{fallback.get('reasoning', '')} (parse_fallback)"
+        ).strip()
+        return fallback
+
+    def _reason_with_limit(
+        self, text: str, context: List[Dict], target_hosts: List[str]
+    ) -> Optional[Dict]:
+        wait_start = time.monotonic()
+        acquired = self._plan_semaphore.acquire(timeout=self.plan_acquire_timeout_seconds)
+        waited_ms = int((time.monotonic() - wait_start) * 1000)
+        if not acquired:
+            logger.warning(
+                "Plan semaphore acquire timeout waited_ms=%s text=%s",
+                waited_ms,
+                text[:80],
+            )
+            fallback = self._local_reason(text)
+            fallback["reasoning"] = (
+                f"{fallback.get('reasoning', '')} (plan_queue_timeout)"
+            ).strip()
+            return fallback
+
+        try:
+            if waited_ms > 50:
+                logger.info("Plan queued waited_ms=%s text=%s", waited_ms, text[:80])
+            return self._reason(text, context, target_hosts)
+        finally:
+            self._plan_semaphore.release()
+
+    def _execute_with_limit(self, exec_request: Dict[str, Any]) -> Optional[Dict]:
+        wait_start = time.monotonic()
+        acquired = self._exec_semaphore.acquire(timeout=self.exec_acquire_timeout_seconds)
+        waited_ms = int((time.monotonic() - wait_start) * 1000)
+        request_id = str(exec_request.get("request_id", "unknown"))
+        if not acquired:
+            logger.warning(
+                "Exec semaphore acquire timeout request_id=%s waited_ms=%s",
+                request_id,
+                waited_ms,
+            )
+            return {
+                "status": "error",
+                "request_id": request_id,
+                "results": [],
+                "message": "Execution queue timeout",
+            }
+
+        try:
+            if waited_ms > 50:
+                logger.info(
+                    "Exec queued request_id=%s waited_ms=%s",
+                    request_id,
+                    waited_ms,
+                )
+
+            last_response: Optional[Dict[str, Any]] = None
+            for attempt in range(self.exec_retry_max + 1):
+                last_response = self.exec.execute_command(exec_request)
+                if last_response:
+                    return last_response
+                if attempt < self.exec_retry_max:
+                    backoff = 0.15 * (attempt + 1)
+                    logger.warning(
+                        "Exec returned empty response request_id=%s attempt=%s/%s backoff=%.2fs",
+                        request_id,
+                        attempt + 1,
+                        self.exec_retry_max + 1,
+                        backoff,
+                    )
+                    time.sleep(backoff)
+
+            return last_response
+        finally:
+            self._exec_semaphore.release()
+
+    def _normalize_reasoning_payload(self, parsed: Dict[str, Any]) -> Optional[Dict]:
+        if not isinstance(parsed, dict):
+            return None
+
+        strategy = str(parsed.get("strategy", "chat")).strip().lower()
+        if strategy not in {"chat", "command", "steps"}:
+            return None
+
+        normalized: Dict[str, Any] = {
+            "is_dangerous": bool(parsed.get("is_dangerous", False)),
+            "danger_reason": str(parsed.get("danger_reason", "")),
+            "strategy": strategy,
+            "reasoning": str(parsed.get("reasoning", "")).strip(),
+            "command": {"argv": [], "explanation": ""},
+            "steps": [],
+            "chat_response": str(parsed.get("chat_response", "")).strip(),
+        }
+
+        command = parsed.get("command", {})
+        if isinstance(command, dict):
+            argv = command.get("argv", [])
+            if isinstance(argv, list):
+                normalized_argv = [
+                    str(token).strip() for token in argv if str(token).strip()
+                ]
+                normalized["command"] = {
+                    "argv": normalized_argv,
+                    "explanation": str(command.get("explanation", "")).strip(),
+                }
+
+        steps = parsed.get("steps", [])
+        if isinstance(steps, list):
+            normalized_steps = []
+            for step in steps[:8]:
+                if not isinstance(step, dict):
+                    continue
+                step_type = str(step.get("type", "tool")).strip().lower()
+                if step_type not in {"tool", "command"}:
+                    continue
+                normalized_step: Dict[str, Any] = {
+                    "type": step_type,
+                    "reasoning": str(step.get("reasoning", "")).strip(),
+                }
+                if step_type == "command":
+                    argv = step.get("argv", [])
+                    if not isinstance(argv, list):
+                        continue
+                    normalized_argv = [
+                        str(token).strip() for token in argv if str(token).strip()
+                    ]
+                    if not normalized_argv:
+                        continue
+                    normalized_step["argv"] = normalized_argv
+                else:
+                    capability = str(step.get("capability", "")).strip()
+                    if not capability:
+                        continue
+                    parameters = step.get("parameters", {})
+                    normalized_step["capability"] = capability
+                    normalized_step["parameters"] = (
+                        parameters if isinstance(parameters, dict) else {}
+                    )
+                normalized_steps.append(normalized_step)
+            normalized["steps"] = normalized_steps
+
+        if strategy == "command" and not normalized["command"]["argv"]:
+            return None
+        if strategy == "steps" and not normalized["steps"]:
+            return None
+        if strategy == "chat" and not normalized["chat_response"]:
+            normalized["chat_response"] = "I understand. How can I help?"
+
+        return normalized
 
     def _fast_reason(self, text: str) -> Optional[Dict]:
         text_lower = text.lower()
@@ -256,6 +425,10 @@ Output:"""
                 "reasoning": "User wants help",
                 "chat_response": "I can help you with:\n- Checking system status (disk, memory, processes)\n- Managing services (start, stop, restart)\n- Viewing logs\n- Network diagnostics\n- And much more\n\nWhat would you like to do?",
             }
+
+        nginx_result = self._match_nginx_intent(text)
+        if nginx_result:
+            return nginx_result
 
         simple_commands = {
             "df": ["df", "-h"],
@@ -418,38 +591,9 @@ Output:"""
                 },
             }
 
-        chinese_disk_patterns = ["磁盘", "硬盘", "空间", "容量", "df", "du"]
-        if any(p in text for p in chinese_disk_patterns):
-            return {
-                "is_dangerous": False,
-                "strategy": "command",
-                "reasoning": "User wants to check disk usage (Chinese)",
-                "command": {
-                    "argv": ["df", "-h"],
-                    "explanation": "Show disk usage in human-readable format",
-                },
-            }
-
-        chinese_memory_patterns = ["内存", "memory", "ram"]
-        if any(p in text_lower for p in chinese_memory_patterns):
-            return {
-                "is_dangerous": False,
-                "strategy": "command",
-                "reasoning": "User wants to check memory usage",
-                "command": {"argv": ["free", "-h"], "explanation": "Show memory usage"},
-            }
-
-        chinese_process_patterns = ["进程", "程序", "运行", "ps", "top"]
-        if any(p in text for p in chinese_process_patterns):
-            return {
-                "is_dangerous": False,
-                "strategy": "command",
-                "reasoning": "User wants to check processes",
-                "command": {
-                    "argv": ["ps", "aux"],
-                    "explanation": "Show running processes",
-                },
-            }
+        nginx_result = self._match_nginx_intent(text)
+        if nginx_result:
+            return nginx_result
 
         # Check if it's a known tool
         tool = self.tools.match_intent(text)
@@ -516,7 +660,7 @@ Output:"""
             ],
         }
 
-        exec_resp = self.exec.execute_command(exec_request)
+        exec_resp = self._execute_with_limit(exec_request)
         if not exec_resp:
             return {
                 "status": "error",
@@ -618,7 +762,7 @@ Output:"""
                     ],
                 }
 
-                exec_resp = self.exec.execute_command(exec_request)
+                exec_resp = self._execute_with_limit(exec_request)
                 results.append(
                     {"step": i, "type": "command", "argv": argv, "result": exec_resp}
                 )
@@ -650,7 +794,7 @@ Output:"""
                         ],
                     }
 
-                    exec_resp = self.exec.execute_command(exec_request)
+                    exec_resp = self._execute_with_limit(exec_request)
                     results.append(
                         {
                             "step": i,
@@ -947,3 +1091,61 @@ Provide a concise, helpful response."""
         """Clear session context."""
         if session_id in self.sessions:
             del self.sessions[session_id]
+
+    def _match_nginx_intent(self, text: str) -> Optional[Dict]:
+        text_lower = text.lower()
+        if "nginx" not in text_lower:
+            return None
+
+        status_words = ["status", "状态", "查看", "检查", "是否", "running", "运行"]
+        restart_words = ["restart", "重启", "拉起", "启动"]
+        conditional_words = ["if", "如果", "needed", "停止", "stopped", "not running"]
+
+        has_status = any(word in text_lower for word in status_words)
+        has_restart = any(word in text_lower for word in restart_words)
+        has_conditional = any(word in text_lower for word in conditional_words)
+
+        if has_status and has_restart and has_conditional:
+            return {
+                "is_dangerous": False,
+                "strategy": "command",
+                "reasoning": "Deterministic fallback for nginx conditional restart",
+                "command": {
+                    "argv": [
+                        "bash",
+                        "-lc",
+                        "if ! systemctl is-active --quiet nginx; then sudo systemctl restart nginx; fi; systemctl is-active nginx",
+                    ],
+                    "explanation": "Check nginx status and restart only when inactive",
+                },
+                "steps": [],
+                "chat_response": "",
+            }
+
+        if has_status:
+            return {
+                "is_dangerous": False,
+                "strategy": "command",
+                "reasoning": "Deterministic fallback for nginx status check",
+                "command": {
+                    "argv": ["systemctl", "is-active", "nginx"],
+                    "explanation": "Check whether nginx is active",
+                },
+                "steps": [],
+                "chat_response": "",
+            }
+
+        if has_restart:
+            return {
+                "is_dangerous": False,
+                "strategy": "command",
+                "reasoning": "Deterministic fallback for nginx restart",
+                "command": {
+                    "argv": ["sudo", "systemctl", "restart", "nginx"],
+                    "explanation": "Restart nginx service",
+                },
+                "steps": [],
+                "chat_response": "",
+            }
+
+        return None
