@@ -20,6 +20,11 @@ type AiFetchResponse = {
   body: string;
 };
 
+type AiTranscriptionResponse = {
+  status: number;
+  text: string;
+};
+
 type AiStreamChunk =
   | { type: 'status'; code: number }
   | { type: 'data'; data: string }
@@ -53,6 +58,68 @@ export async function aiFetch(
     ok: resp.status >= 200 && resp.status < 300,
     status: resp.status,
     body: resp.body,
+  };
+}
+
+export async function aiTranscribeAudio(
+  url: string,
+  init: {
+    headers?: Record<string, string>;
+    audioBase64: string;
+    mimeType: string;
+    filename: string;
+    model: string;
+    language?: string;
+    prompt?: string;
+    timeoutMs?: number;
+  },
+): Promise<{ ok: boolean; status: number; text: string }> {
+  const resp = await invoke<AiTranscriptionResponse>('ai_transcribe_audio', {
+    url,
+    headers: init.headers ?? {},
+    audio_base64: init.audioBase64,
+    mime_type: init.mimeType,
+    filename: init.filename,
+    model: init.model,
+    language: init.language ?? null,
+    prompt: init.prompt ?? null,
+    timeout_ms: init.timeoutMs ?? null,
+  });
+  return {
+    ok: resp.status >= 200 && resp.status < 300,
+    status: resp.status,
+    text: resp.text,
+  };
+}
+
+export async function aiTranscribeDashscopeRealtime(
+  init: {
+    wsUrl: string;
+    headers?: Record<string, string>;
+    audioBase64: string;
+    mimeType: string;
+    model: string;
+    language?: string;
+    sampleRate?: number;
+    disfluencyRemovalEnabled?: boolean;
+    timeoutMs?: number;
+  },
+): Promise<{ ok: boolean; status: number; text: string }> {
+  const resp = await invoke<AiTranscriptionResponse>('ai_transcribe_dashscope_realtime', {
+    ws_url: init.wsUrl,
+    headers: init.headers ?? {},
+    audio_base64: init.audioBase64,
+    mime_type: init.mimeType,
+    model: init.model,
+    language: init.language ?? null,
+    sample_rate: init.sampleRate ?? null,
+    disfluency_removal_enabled: init.disfluencyRemovalEnabled ?? null,
+    timeout_ms: init.timeoutMs ?? null,
+  });
+  return {
+    ok: resp.status >= 200 && resp.status < 300,
+    status: resp.status,
+    text: resp.text,
   };
 }
 

@@ -18,9 +18,52 @@ import {
   CheckCircle2, 
   XCircle, 
   Loader2, 
-  Sparkles
+  Sparkles,
+  Mic,
 } from 'lucide-react';
 import { cn } from '../../lib/utils';
+import { useIsTabActive } from '../../hooks/useTabActive';
+import { transcribeAudioWithActiveProvider } from '../../lib/ai/transcription';
+import { useSettingsStore } from '../../store/settingsStore';
+
+const MIN_RECORDING_MS = 300;
+const MAX_RECORDING_MS = 60_000;
+
+function pickRecorderMimeType(): string | undefined {
+  if (typeof MediaRecorder === 'undefined' || typeof MediaRecorder.isTypeSupported !== 'function') {
+    return undefined;
+  }
+  const candidates = [
+    'audio/mp4',
+    'audio/webm;codecs=opus',
+    'audio/webm',
+  ];
+  return candidates.find((mime) => MediaRecorder.isTypeSupported(mime));
+}
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.isContentEditable) return true;
+  const tagName = target.tagName.toLowerCase();
+  return tagName === 'input' || tagName === 'textarea' || tagName === 'select';
+}
+
+function blobToBase64(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = typeof reader.result === 'string' ? reader.result : '';
+      const base64 = result.split(',')[1] ?? '';
+      if (!base64) {
+        reject(new Error('无法编码音频数据'));
+        return;
+      }
+      resolve(base64);
+    };
+    reader.onerror = () => reject(new Error('读取音频数据失败'));
+    reader.readAsDataURL(blob);
+  });
+}
 
 // ═══════════════════════════════════════════════════════════════════════════
 // Types
@@ -181,6 +224,8 @@ function ChatBubble({ message }: { message: ChatMessage }) {
 // ═══════════════════════════════════════════════════════════════════════════
 
 export function GlobalAgentPanel() {
+  const isTabActive = useIsTabActive();
+  const language = useSettingsStore((state) => state.settings.general.language);
   const [nodes] = useState<ConnectedNode[]>(MOCK_NODES);
   const [selectedNodeIds, setSelectedNodeIds] = useState<Set<string>>(new Set(['1', '2', '3', '4']));
   const [messages, setMessages] = useState<ChatMessage[]>([
@@ -193,8 +238,16 @@ export function GlobalAgentPanel() {
   ]);
   const [inputValue, setInputValue] = useState('');
   const [isLoading, setIsLoading] = useState(false);
+  const [voiceState, setVoiceState] = useState<'idle' | 'recording' | 'transcribing' | 'error'>('idle');
+  const [voiceError, setVoiceError] = useState<string | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const audioChunksRef = useRef<BlobPart[]>([]);
+  const recordStartedAtRef = useRef(0);
+  const recordTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pttKeyPressedRef = useRef(false);
   
   // 自动滚动到底部
   useEffect(() => {
@@ -208,6 +261,192 @@ export function GlobalAgentPanel() {
       inputRef.current.style.height = `${Math.min(inputRef.current.scrollHeight, 120)}px`;
     }
   }, [inputValue]);
+
+  const cleanupRecordingResources = useCallback(() => {
+    if (recordTimerRef.current) {
+      clearTimeout(recordTimerRef.current);
+      recordTimerRef.current = null;
+    }
+
+    if (mediaRecorderRef.current) {
+      mediaRecorderRef.current.ondataavailable = null;
+      mediaRecorderRef.current.onstop = null;
+      mediaRecorderRef.current.onerror = null;
+      mediaRecorderRef.current = null;
+    }
+
+    if (mediaStreamRef.current) {
+      mediaStreamRef.current.getTracks().forEach((track) => track.stop());
+      mediaStreamRef.current = null;
+    }
+
+    audioChunksRef.current = [];
+  }, []);
+
+  const transcribeBlob = useCallback(async (blob: Blob, mimeType: string) => {
+    try {
+      const audioBase64 = await blobToBase64(blob);
+      const fileExtension = mimeType.includes('mp4') ? 'm4a' : 'webm';
+      const transcription = await transcribeAudioWithActiveProvider({
+        audioBase64,
+        mimeType,
+        filename: `global-agent-${Date.now()}.${fileExtension}`,
+        language,
+      });
+      setInputValue((prev) => {
+        const trimmed = prev.trimEnd();
+        return trimmed ? `${trimmed} ${transcription}` : transcription;
+      });
+      setVoiceState('idle');
+      setVoiceError(null);
+      inputRef.current?.focus();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      setVoiceState('error');
+      setVoiceError(message);
+    }
+  }, [language]);
+
+  const stopRecordingAndTranscribe = useCallback(async () => {
+    const recorder = mediaRecorderRef.current;
+    if (!recorder || recorder.state === 'inactive') {
+      cleanupRecordingResources();
+      if (voiceState === 'recording') {
+        setVoiceState('idle');
+      }
+      return;
+    }
+
+    if (recordTimerRef.current) {
+      clearTimeout(recordTimerRef.current);
+      recordTimerRef.current = null;
+    }
+
+    const mimeType = recorder.mimeType || 'audio/webm';
+    setVoiceState('transcribing');
+
+    try {
+      await new Promise<void>((resolve, reject) => {
+        recorder.onstop = () => resolve();
+        recorder.onerror = () => reject(new Error('录音停止失败'));
+        recorder.stop();
+      });
+    } catch (error) {
+      cleanupRecordingResources();
+      const message = error instanceof Error ? error.message : String(error);
+      setVoiceState('error');
+      setVoiceError(message);
+      return;
+    }
+
+    const durationMs = Date.now() - recordStartedAtRef.current;
+    const blob = new Blob(audioChunksRef.current, { type: mimeType });
+    cleanupRecordingResources();
+
+    if (durationMs < MIN_RECORDING_MS || blob.size === 0) {
+      setVoiceState('idle');
+      setVoiceError(null);
+      return;
+    }
+
+    await transcribeBlob(blob, mimeType);
+  }, [cleanupRecordingResources, transcribeBlob, voiceState]);
+
+  const startRecording = useCallback(async () => {
+    if (voiceState === 'recording' || voiceState === 'transcribing' || isLoading) return;
+    if (selectedNodeIds.size === 0) return;
+
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      setVoiceState('error');
+      setVoiceError('当前环境不支持麦克风录音');
+      return;
+    }
+
+    setVoiceError(null);
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const mimeType = pickRecorderMimeType();
+      const recorder = mimeType
+        ? new MediaRecorder(stream, { mimeType })
+        : new MediaRecorder(stream);
+
+      mediaStreamRef.current = stream;
+      mediaRecorderRef.current = recorder;
+      audioChunksRef.current = [];
+      recordStartedAtRef.current = Date.now();
+
+      recorder.ondataavailable = (event: BlobEvent) => {
+        if (event.data.size > 0) {
+          audioChunksRef.current.push(event.data);
+        }
+      };
+
+      recorder.start();
+      setVoiceState('recording');
+
+      recordTimerRef.current = setTimeout(() => {
+        void stopRecordingAndTranscribe();
+      }, MAX_RECORDING_MS);
+    } catch (error) {
+      cleanupRecordingResources();
+      const message = error instanceof Error ? error.message : String(error);
+      setVoiceState('error');
+      setVoiceError(`麦克风不可用：${message}`);
+    }
+  }, [cleanupRecordingResources, isLoading, selectedNodeIds.size, stopRecordingAndTranscribe, voiceState]);
+
+  useEffect(() => {
+    return () => {
+      cleanupRecordingResources();
+    };
+  }, [cleanupRecordingResources]);
+
+  useEffect(() => {
+    if (!isTabActive) {
+      if (voiceState === 'recording') {
+        void stopRecordingAndTranscribe();
+      }
+      pttKeyPressedRef.current = false;
+      return;
+    }
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.code !== 'Space') return;
+      if (event.repeat) return;
+      if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+      if (isEditableTarget(event.target)) return;
+      if (pttKeyPressedRef.current) return;
+
+      pttKeyPressedRef.current = true;
+      event.preventDefault();
+      void startRecording();
+    };
+
+    const onKeyUp = (event: KeyboardEvent) => {
+      if (event.code !== 'Space') return;
+      if (!pttKeyPressedRef.current) return;
+
+      pttKeyPressedRef.current = false;
+      event.preventDefault();
+      void stopRecordingAndTranscribe();
+    };
+
+    const onBlur = () => {
+      if (!pttKeyPressedRef.current) return;
+      pttKeyPressedRef.current = false;
+      void stopRecordingAndTranscribe();
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, [isTabActive, startRecording, stopRecordingAndTranscribe, voiceState]);
   
   const toggleNodeSelection = (nodeId: string) => {
     setSelectedNodeIds(prev => {
@@ -272,6 +511,37 @@ export function GlobalAgentPanel() {
   
   const selectedCount = selectedNodeIds.size;
   const readyNodes = nodes.filter(n => selectedNodeIds.has(n.id) && n.status === 'ready');
+  const micDisabled = ((selectedCount === 0 && voiceState !== 'recording') || isLoading || voiceState === 'transcribing');
+
+  const handleMicPointerDown = useCallback((event: React.PointerEvent<HTMLButtonElement>) => {
+    event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    void startRecording();
+  }, [startRecording]);
+
+  const handleMicPointerUp = useCallback((event: React.PointerEvent<HTMLButtonElement>) => {
+    event.preventDefault();
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+    void stopRecordingAndTranscribe();
+  }, [stopRecordingAndTranscribe]);
+
+  const handleMicPointerCancel = useCallback((event: React.PointerEvent<HTMLButtonElement>) => {
+    event.preventDefault();
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+    void stopRecordingAndTranscribe();
+  }, [stopRecordingAndTranscribe]);
+
+  const voiceHint = voiceState === 'recording'
+    ? '录音中，松开 Space 或麦克风按钮结束…'
+    : voiceState === 'transcribing'
+      ? '正在转写语音…'
+      : voiceState === 'error'
+        ? (voiceError || '语音输入失败')
+        : '按住 Space 说话，松开转文字；也可以按住麦克风按钮。';
   
   return (
     <div className="h-full flex bg-[#0a0a0c]">
@@ -376,12 +646,33 @@ export function GlobalAgentPanel() {
               disabled={selectedCount === 0 || isLoading}
               className={cn(
                 'w-full min-h-[44px] max-h-[120px] bg-[#1a1a20] border border-[#2a2a31] rounded-[8px]',
-                'px-4 py-3 pr-12 text-[13px] text-white placeholder:text-[#5f5f69]',
+                'px-4 py-3 pr-24 text-[13px] text-white placeholder:text-[#5f5f69]',
                 'resize-none outline-none focus:border-[#3a3a44] transition-colors',
                 (selectedCount === 0 || isLoading) && 'opacity-50 cursor-not-allowed'
               )}
               rows={1}
             />
+
+            <button
+              onPointerDown={handleMicPointerDown}
+              onPointerUp={handleMicPointerUp}
+              onPointerCancel={handleMicPointerCancel}
+              disabled={micDisabled}
+              title="按住说话（Space）"
+              className={cn(
+                'absolute right-12 bottom-2 p-2 rounded-[6px] transition-colors',
+                voiceState === 'recording'
+                  ? 'bg-rose-500 text-white'
+                  : voiceState === 'transcribing'
+                    ? 'bg-amber-500 text-white'
+                    : 'bg-[#2a2a31] text-[#9a9aa3] hover:text-white',
+                micDisabled && 'opacity-60 cursor-not-allowed'
+              )}
+            >
+              {voiceState === 'transcribing'
+                ? <Loader2 className="h-4 w-4 animate-spin" />
+                : <Mic className="h-4 w-4" />}
+            </button>
             
             {/* Send Button */}
             <button
@@ -410,6 +701,13 @@ export function GlobalAgentPanel() {
                 {action}
               </button>
             ))}
+          </div>
+
+          <div className={cn(
+            'mt-2 text-[11px]',
+            voiceState === 'error' ? 'text-rose-400' : 'text-[#6f6f79]'
+          )}>
+            {voiceHint}
           </div>
         </div>
       </main>
