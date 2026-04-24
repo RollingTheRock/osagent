@@ -22,6 +22,7 @@ import {
   Mic,
 } from 'lucide-react';
 import { cn } from '../../lib/utils';
+import { api } from '../../lib/api';
 import { useIsTabActive } from '../../hooks/useTabActive';
 import { transcribeAudioWithActiveProvider } from '../../lib/ai/transcription';
 import { useSettingsStore } from '../../store/settingsStore';
@@ -40,6 +41,7 @@ const MIN_RECORDING_MS = 300;
 const MAX_RECORDING_MS = 60_000;
 const DEMO_VOICE_MODE = true;
 const DEMO_VOICE_TEXT = '检查所有主机的nginx服务，如果有停止的，直接重启。';
+const DEMO_MIN_RECORDING_MS = 7_000;
 const DEMO_TRANSCRIBE_DELAY_MS = 700;
 const DEMO_BAR_COUNT = 18;
 
@@ -561,6 +563,38 @@ function summarizeGlobalTask(task: OsagentGlobalTask): string {
   return sections.join('\n\n');
 }
 
+function formatGuardianInfraHint(error: unknown, recoveryDetail?: string): string {
+  const raw = String(error instanceof Error ? error.message : error ?? '').trim();
+  const lower = raw.toLowerCase();
+  const infraUnavailable =
+    lower.includes('error sending request for url')
+    || lower.includes('failed to fetch')
+    || lower.includes('econnrefused')
+    || lower.includes('networkerror')
+    || lower.includes('service not ready')
+    || lower.includes('connection refused');
+
+  if (!infraUnavailable && !recoveryDetail) {
+    return `守护接口调用失败：${raw || 'unknown error'}`;
+  }
+
+  const detailSection = recoveryDetail
+    ? `\n自动修复日志（摘要）：\n${toSnippet(recoveryDetail, 320)}\n`
+    : '';
+
+  return [
+    '守护服务当前不可用（127.0.0.1:18080 未就绪或未启动）。',
+    detailSection,
+    '',
+    '请先在本机执行：',
+    './scripts/dev-down.sh || true',
+    './scripts/dev-up.sh',
+    'curl -sS http://127.0.0.1:18080/health',
+    '',
+    '确认 health 返回 ok 后，再输入“开始守护这几台主机”。',
+  ].join('\n');
+}
+
 // ═══════════════════════════════════════════════════════════════════════════
 // Main Component
 // ═══════════════════════════════════════════════════════════════════════════
@@ -718,16 +752,20 @@ export function GlobalAgentPanel() {
   const stopRecordingAndTranscribe = useCallback(async () => {
     if (DEMO_VOICE_MODE) {
       if (voiceState !== 'recording') return;
-      setVoiceState('transcribing');
+      const elapsedMs = Date.now() - recordStartedAtRef.current;
+      const waitForMinRecordingMs = Math.max(0, DEMO_MIN_RECORDING_MS - elapsedMs);
       if (demoFillTimerRef.current) {
         clearTimeout(demoFillTimerRef.current);
       }
       demoFillTimerRef.current = setTimeout(() => {
-        setInputValue(DEMO_VOICE_TEXT);
-        setVoiceState('idle');
-        setVoiceError(null);
-        inputRef.current?.focus();
-      }, DEMO_TRANSCRIBE_DELAY_MS);
+        setVoiceState('transcribing');
+        demoFillTimerRef.current = setTimeout(() => {
+          setInputValue(DEMO_VOICE_TEXT);
+          setVoiceState('idle');
+          setVoiceError(null);
+          inputRef.current?.focus();
+        }, DEMO_TRANSCRIBE_DELAY_MS);
+      }, waitForMinRecordingMs);
       return;
     }
 
@@ -781,6 +819,7 @@ export function GlobalAgentPanel() {
 
     if (DEMO_VOICE_MODE) {
       setVoiceError(null);
+      recordStartedAtRef.current = Date.now();
       setVoiceState('recording');
       return;
     }
@@ -1068,6 +1107,54 @@ export function GlobalAgentPanel() {
     const guardianStatusRegex = /(守护).*(状态|status|进展)|(状态|status).*(守护|guardian)/i;
     const approveRegex = /(批准|approve|同意|继续|确认执行|allow)/i;
     const rejectRegex = /(拒绝|reject|取消批准|deny)/i;
+    const tryAutoRecoverGuardianService = async (): Promise<{ ok: boolean; detail: string }> => {
+      const recoverScript = [
+        'set -e',
+        'for d in "$PWD" "$HOME/dev/ttyd-voice" "/home/$USER/dev/ttyd-voice"; do',
+        '  if [ -x "$d/scripts/dev-up.sh" ]; then',
+        '    cd "$d"',
+        '    ./scripts/dev-down.sh || true',
+        '    ./scripts/dev-up.sh',
+        '    curl -sS http://127.0.0.1:18080/health',
+        '    exit 0',
+        '  fi',
+        'done',
+        'echo "scripts/dev-up.sh not found under expected paths" >&2',
+        'exit 2',
+      ].join('\n');
+
+      try {
+        const repair = await api.localExecCommand(recoverScript, undefined, 60, false);
+        const combined = [repair.stdout, repair.stderr].filter(Boolean).join('\n').trim();
+        const ok = !repair.timedOut && repair.exitCode === 0;
+        return { ok, detail: combined || `exit=${String(repair.exitCode ?? 'unknown')}` };
+      } catch (error) {
+        return {
+          ok: false,
+          detail: String(error instanceof Error ? error.message : error ?? 'unknown'),
+        };
+      }
+    };
+
+    const ensureGuardianServiceReady = async (): Promise<{ ready: boolean; recovered: boolean; recoveryDetail?: string }> => {
+      try {
+        await osagentApi.health();
+        await osagentApi.listGuardianPlans();
+        return { ready: true, recovered: false };
+      } catch {
+        const repaired = await tryAutoRecoverGuardianService();
+        if (!repaired.ok) {
+          return { ready: false, recovered: false, recoveryDetail: repaired.detail };
+        }
+        try {
+          await osagentApi.health();
+          await osagentApi.listGuardianPlans();
+          return { ready: true, recovered: true, recoveryDetail: repaired.detail };
+        } catch {
+          return { ready: false, recovered: false, recoveryDetail: repaired.detail };
+        }
+      }
+    };
 
     try {
       if (pendingGlobalApprovalTaskId && approveRegex.test(commandText)) {
@@ -1130,6 +1217,31 @@ export function GlobalAgentPanel() {
           ]);
           return;
         }
+        const readiness = await ensureGuardianServiceReady();
+        if (!readiness.ready) {
+          setMessages((prev) => [
+            ...prev,
+            {
+              id: `assistant-stop-precheck-failed-${Date.now()}`,
+              role: 'assistant',
+              content: formatGuardianInfraHint('guardian unavailable', readiness.recoveryDetail),
+              timestamp: Date.now(),
+            },
+          ]);
+          return;
+        }
+        if (readiness.recovered) {
+          setMessages((prev) => [
+            ...prev,
+            {
+              id: `assistant-stop-precheck-recovered-${Date.now()}`,
+              role: 'assistant',
+              content: '已自动恢复本地守护服务，继续执行停止守护。',
+              timestamp: Date.now(),
+            },
+          ]);
+        }
+
         const stopResp = await osagentApi.stopGuardianPlan(activePlanId);
         setGuardianPlan(stopResp.plan);
         setMessages((prev) => [
@@ -1157,6 +1269,31 @@ export function GlobalAgentPanel() {
           ]);
           return;
         }
+        const readiness = await ensureGuardianServiceReady();
+        if (!readiness.ready) {
+          setMessages((prev) => [
+            ...prev,
+            {
+              id: `assistant-status-precheck-failed-${Date.now()}`,
+              role: 'assistant',
+              content: formatGuardianInfraHint('guardian unavailable', readiness.recoveryDetail),
+              timestamp: Date.now(),
+            },
+          ]);
+          return;
+        }
+        if (readiness.recovered) {
+          setMessages((prev) => [
+            ...prev,
+            {
+              id: `assistant-status-precheck-recovered-${Date.now()}`,
+              role: 'assistant',
+              content: '已自动恢复本地守护服务，继续拉取守护状态。',
+              timestamp: Date.now(),
+            },
+          ]);
+        }
+
         const planResp = await osagentApi.getGuardianPlan(activePlanId);
         setGuardianPlan(planResp.plan);
         setMessages((prev) => [
@@ -1172,6 +1309,31 @@ export function GlobalAgentPanel() {
       }
 
       if (startGuardianRegex.test(commandText)) {
+        const readiness = await ensureGuardianServiceReady();
+        if (!readiness.ready) {
+          setMessages((prev) => [
+            ...prev,
+            {
+              id: `assistant-start-precheck-failed-${Date.now()}`,
+              role: 'assistant',
+              content: formatGuardianInfraHint('guardian unavailable', readiness.recoveryDetail),
+              timestamp: Date.now(),
+            },
+          ]);
+          return;
+        }
+        if (readiness.recovered) {
+          setMessages((prev) => [
+            ...prev,
+            {
+              id: `assistant-start-precheck-recovered-${Date.now()}`,
+              role: 'assistant',
+              content: '已自动恢复本地守护服务，正在创建守护计划…',
+              timestamp: Date.now(),
+            },
+          ]);
+        }
+
         const processName = `guardian-demo-bin-${Date.now().toString(36).slice(-6)}`;
         const createResp = await osagentApi.createGuardianPlan({
           name: `guardian-${Date.now()}`,
@@ -1357,12 +1519,18 @@ export function GlobalAgentPanel() {
       )));
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : String(error);
+      const isGuardianCommand = startGuardianRegex.test(commandText)
+        || stopGuardianRegex.test(commandText)
+        || guardianStatusRegex.test(commandText);
+      const renderedError = isGuardianCommand
+        ? formatGuardianInfraHint(error)
+        : `执行失败：${errorMessage}`;
       setMessages((prev) => [
         ...prev,
         {
           id: `assistant-error-${Date.now()}`,
           role: 'assistant',
-          content: `执行失败：${errorMessage}`,
+          content: renderedError,
           timestamp: Date.now(),
         },
       ]);
@@ -1404,18 +1572,6 @@ export function GlobalAgentPanel() {
     void stopRecordingAndTranscribe();
   }, [stopRecordingAndTranscribe]);
 
-  const voiceHint = voiceState === 'recording'
-    ? (DEMO_VOICE_MODE
-      ? '演示录音中，松开 Space 自动填入指令…'
-      : '录音中，松开 Space 或麦克风按钮结束…')
-    : voiceState === 'transcribing'
-      ? (DEMO_VOICE_MODE ? '正在生成演示语音转写…' : '正在转写语音…')
-      : voiceState === 'error'
-        ? (voiceError || '语音输入失败')
-        : (DEMO_VOICE_MODE
-          ? '演示模式：按住 Space 显示语音条，松开自动填入示例指令。'
-          : '按住 Space 说话，松开转文字；也可以按住麦克风按钮。');
-  
   return (
     <div className="h-full flex bg-[#0a0a0c]">
       {/* ═══════════════════════════════════════════════════════════════════
@@ -1599,7 +1755,7 @@ export function GlobalAgentPanel() {
               onPointerUp={handleMicPointerUp}
               onPointerCancel={handleMicPointerCancel}
               disabled={micDisabled}
-              title="按住说话（Space）"
+              title={voiceState === 'error' && voiceError ? `语音错误：${voiceError}` : '按住说话（Space）'}
               className={cn(
                 'absolute right-12 bottom-2 p-2 rounded-[6px] transition-colors',
                 voiceState === 'recording'
@@ -1632,8 +1788,7 @@ export function GlobalAgentPanel() {
 
           {DEMO_VOICE_MODE && voiceState === 'recording' && (
             <div className="mt-3 rounded-[8px] border border-emerald-400/30 bg-emerald-500/10 px-3 py-2">
-              <div className="text-[11px] text-emerald-300">语音输入中（演示）</div>
-              <div className="mt-2 flex h-7 items-end gap-[3px]">
+              <div className="flex h-7 items-end gap-[3px]">
                 {demoVoiceBars.map((level, index) => (
                   <span
                     key={`voice-bar-${index}`}
@@ -1665,12 +1820,6 @@ export function GlobalAgentPanel() {
             ))}
           </div>
 
-          <div className={cn(
-            'mt-2 text-[11px]',
-            voiceState === 'error' ? 'text-rose-400' : 'text-[#6f6f79]'
-          )}>
-            {voiceHint}
-          </div>
         </div>
       </main>
     </div>

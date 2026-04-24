@@ -1,0 +1,6 @@
+name=23_risk_execute_rm_no_ack
+method=POST
+url=http://127.0.0.1:18080/command/execute
+timeout_seconds=10
+exit_code=0
+bytes=1036

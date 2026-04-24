@@ -1,0 +1,6 @@
+name=42_global_events
+method=GET
+url=http://127.0.0.1:18080/global-agent/tasks/gtask_899eeccf25de/events
+timeout_seconds=10
+exit_code=0
+bytes=540

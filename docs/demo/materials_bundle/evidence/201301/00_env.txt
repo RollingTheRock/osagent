@@ -1,0 +1,4 @@
+date=2026-04-24T20:13:01+08:00
+base_url=http://127.0.0.1:18080
+hostname=fedora
+cwd=/home/rollingtherock/dev/ttyd-voice
