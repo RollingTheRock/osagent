@@ -1,0 +1,6 @@
+name=43_global_get
+method=GET
+url=http://127.0.0.1:18080/global-agent/tasks/gtask_899eeccf25de
+timeout_seconds=10
+exit_code=0
+bytes=2585

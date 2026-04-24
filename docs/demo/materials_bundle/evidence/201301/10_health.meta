@@ -1,0 +1,6 @@
+name=10_health
+method=GET
+url=http://127.0.0.1:18080/health
+timeout_seconds=5
+exit_code=0
+bytes=33

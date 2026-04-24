@@ -2,7 +2,8 @@
 
 set -e
 
-PROJECT_DIR="/home/rollingtherock/dev/ttyd"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 LOG_DIR="/tmp/osagent-logs"
 PID_DIR="/tmp/osagent-pids"
 

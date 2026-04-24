@@ -1,0 +1,53 @@
+/home/rollingtherock/dev/ttyd-voice/services/core/src/osagent_core/main.py:380: DeprecationWarning: 
+        on_event is deprecated, use lifespan event handlers instead.
+
+        Read more about it in the
+        [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+        
+  @app.on_event("startup")
+/home/rollingtherock/dev/ttyd-voice/services/core/src/osagent_core/main.py:416: DeprecationWarning: 
+        on_event is deprecated, use lifespan event handlers instead.
+
+        Read more about it in the
+        [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+        
+  @app.on_event("shutdown")
+INFO:     Started server process [1758184]
+INFO:     Waiting for application startup.
+2026-04-24 20:12:41,855 - osagent_core.registry - INFO - Loaded tool: query_environment_profile
+2026-04-24 20:12:41,858 - osagent_core.registry - INFO - Loaded tool: query_disk_usage
+2026-04-24 20:12:41,861 - osagent_core.registry - INFO - Loaded tool: query_ports
+2026-04-24 20:12:41,864 - osagent_core.registry - INFO - Loaded tool: deploy_service
+2026-04-24 20:12:41,867 - osagent_core.registry - INFO - Loaded tool: restart_service
+2026-04-24 20:12:41,869 - osagent_core.registry - INFO - Loaded tool: health_check
+2026-04-24 20:12:41,872 - osagent_core.registry - INFO - Loaded tool: check_service_status
+2026-04-24 20:12:41,874 - osagent_core.registry - INFO - Loaded tool: rollback_service
+2026-04-24 20:12:41,877 - osagent_core.registry - INFO - Loaded tool: query_service_logs
+2026-04-24 20:12:41,879 - osagent_core.registry - INFO - Loaded tool: query_process_list
+2026-04-24 20:12:41,880 - osagent_core.registry - INFO - Loaded tool: query_memory_usage
+2026-04-24 20:12:41,882 - osagent_core.registry - INFO - Loaded tool: query_routes
+2026-04-24 20:12:41,884 - osagent_core.registry - INFO - Loaded tool: query_dns_lookup
+2026-04-24 20:12:41,886 - osagent_core.registry - INFO - Loaded tool: query_package_info
+2026-04-24 20:12:41,888 - osagent_core.registry - INFO - Loaded tool: query_firewall_status
+2026-04-24 20:12:41,890 - osagent_core.registry - INFO - Loaded tool: cleanup_service_cache
+2026-04-24 20:12:41,890 - osagent_core.registry - INFO - Loaded 16 tools from /home/rollingtherock/dev/ttyd/tools
+2026-04-24 20:12:41,890 - osagent_core.llm_client - WARNING - KIMI_API_KEY not set, LLM features will be disabled
+2026-04-24 20:12:41,890 - osagent_core.llm_client - INFO - LLM client configured model=moonshot-v1-auto max_concurrent=4 json_retry=1 http_retry=1
+2026-04-24 20:12:41,890 - osagent_core.agent_loop - INFO - AgentLoop configured plan_max_concurrent=12 exec_max_concurrent=6 exec_retry_max=1
+2026-04-24 20:12:41,890 - __main__ - INFO - osagent-core started
+INFO:     Application startup complete.
+INFO:     Uvicorn running on http://127.0.0.1:18080 (Press CTRL+C to quit)
+INFO:     127.0.0.1:36366 - "GET /health HTTP/1.1" 200 OK
+INFO:     127.0.0.1:36376 - "POST /command/execute HTTP/1.1" 200 OK
+INFO:     127.0.0.1:52758 - "GET /health HTTP/1.1" 200 OK
+INFO:     127.0.0.1:52766 - "GET /providers HTTP/1.1" 200 OK
+INFO:     127.0.0.1:52776 - "GET /nodes HTTP/1.1" 200 OK
+INFO:     127.0.0.1:52778 - "GET /resource-sessions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:52786 - "POST /command/preview HTTP/1.1" 200 OK
+INFO:     127.0.0.1:52796 - "POST /command/execute HTTP/1.1" 200 OK
+INFO:     127.0.0.1:52798 - "POST /command/preview HTTP/1.1" 200 OK
+INFO:     127.0.0.1:52802 - "POST /command/execute HTTP/1.1" 200 OK
+INFO:     127.0.0.1:52812 - "POST /global-agent/plan HTTP/1.1" 200 OK
+INFO:     127.0.0.1:52816 - "POST /global-agent/tasks/gtask_899eeccf25de/run HTTP/1.1" 200 OK
+INFO:     127.0.0.1:52820 - "GET /global-agent/tasks/gtask_899eeccf25de/events HTTP/1.1" 200 OK
+INFO:     127.0.0.1:52828 - "GET /global-agent/tasks/gtask_899eeccf25de HTTP/1.1" 200 OK

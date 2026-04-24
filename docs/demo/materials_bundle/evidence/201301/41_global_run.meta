@@ -1,0 +1,6 @@
+name=41_global_run
+method=POST
+url=http://127.0.0.1:18080/global-agent/tasks/gtask_899eeccf25de/run
+timeout_seconds=25
+exit_code=0
+bytes=2585

@@ -1,0 +1,6 @@
+name=21_command_execute_ls
+method=POST
+url=http://127.0.0.1:18080/command/execute
+timeout_seconds=15
+exit_code=0
+bytes=1532
