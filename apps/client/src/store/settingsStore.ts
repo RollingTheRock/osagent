@@ -545,6 +545,9 @@ const defaultAiSettings: AiSettings = {
   },
 };
 
+const LEGACY_OPENAI_BASE_URL = 'https://api.openai.com/v1';
+const LEGACY_OPENAI_DEFAULT_MODEL = 'gpt-4o-mini';
+
 const defaultLocalTerminalSettings: LocalTerminalSettings = {
   defaultShellId: null,
   recentShellIds: [],
@@ -716,16 +719,14 @@ function mergeWithDefaults(saved: OxidePartialSettingsSnapshot | Partial<Persist
 /** Migrate AI settings to multi-provider format */
 function migrateAiProviders(settings: PersistedSettingsV2): PersistedSettingsV2 {
   const ai = settings.ai;
+  let providers = ai.providers ?? [];
+  let providersChanged = false;
+  let customMigratedProviderId: string | null = null;
 
-  // Already migrated
-  if (ai.providers && ai.providers.length > 0) {
-    return settings;
-  }
+  if (providers.length === 0) {
+    console.log('[SettingsStore] Migrating AI settings to multi-provider format');
 
-  console.log('[SettingsStore] Migrating AI settings to multi-provider format');
-
-  const providers: import('../types').AiProvider[] = DEFAULT_PROVIDERS.map(
-    (cfg) => ({
+    providers = DEFAULT_PROVIDERS.map((cfg) => ({
       id: `builtin-${cfg.type}`,
       type: cfg.type,
       name: cfg.name,
@@ -734,37 +735,74 @@ function migrateAiProviders(settings: PersistedSettingsV2): PersistedSettingsV2 
       models: cfg.models,
       enabled: cfg.type !== 'ollama',
       createdAt: Date.now(),
-    })
-  );
+    }));
 
-  // If user had a custom baseUrl, create an openai_compatible provider for it
-  const defaultOpenAiUrl = 'https://api.openai.com/v1';
-  if (ai.baseUrl && ai.baseUrl !== defaultOpenAiUrl) {
-    const customProvider: import('../types').AiProvider = {
-      id: `custom-migrated-${Date.now()}`,
-      type: 'openai_compatible',
-      name: 'Custom (Migrated)',
-      baseUrl: ai.baseUrl,
-      defaultModel: ai.model || 'gpt-4o-mini',
-      models: [ai.model || 'gpt-4o-mini'],
-      enabled: true,
-      createdAt: Date.now(),
-    };
-    providers.unshift(customProvider);
+    // If user had a custom baseUrl, create an openai_compatible provider for it
+    if (ai.baseUrl && ai.baseUrl !== LEGACY_OPENAI_BASE_URL) {
+      customMigratedProviderId = `custom-migrated-${Date.now()}`;
+      const customProvider: import('../types').AiProvider = {
+        id: customMigratedProviderId,
+        type: 'openai_compatible',
+        name: 'Custom (Migrated)',
+        baseUrl: ai.baseUrl,
+        defaultModel: ai.model || defaultAiSettings.model,
+        models: [ai.model || defaultAiSettings.model],
+        enabled: true,
+        createdAt: Date.now(),
+      };
+      providers.unshift(customProvider);
+    }
+
+    providersChanged = true;
   }
 
-  // Set active provider: if user had custom URL, use that; otherwise OpenAI
-  const activeProviderId = ai.baseUrl && ai.baseUrl !== defaultOpenAiUrl
-    ? providers[0].id
-    : 'builtin-openai';
+  const isLegacyOpenAiBaseUrl = !ai.baseUrl || ai.baseUrl === LEGACY_OPENAI_BASE_URL;
+  const isLegacyOpenAiModel = !ai.model || ai.model === LEGACY_OPENAI_DEFAULT_MODEL;
+  const isLegacyOpenAiActiveModel = !ai.activeModel || ai.activeModel === LEGACY_OPENAI_DEFAULT_MODEL;
+  const shouldDefaultToKimi = isLegacyOpenAiBaseUrl && isLegacyOpenAiModel && isLegacyOpenAiActiveModel;
+
+  const currentActiveProvider = providers.find((provider) => provider.id === ai.activeProviderId);
+  const customMigratedProvider = customMigratedProviderId
+    ? providers.find((provider) => provider.id === customMigratedProviderId)
+    : undefined;
+  const kimiProvider = providers.find((provider) => provider.id === 'builtin-openai_compatible')
+    ?? providers.find((provider) => provider.type === 'openai_compatible');
+  const fallbackProvider = customMigratedProvider ?? currentActiveProvider ?? kimiProvider ?? providers[0];
+
+  const normalizedBaseUrl = shouldDefaultToKimi
+    ? defaultAiSettings.baseUrl
+    : ai.baseUrl || fallbackProvider?.baseUrl || defaultAiSettings.baseUrl;
+  const normalizedModel = shouldDefaultToKimi
+    ? defaultAiSettings.model
+    : ai.model || currentActiveProvider?.defaultModel || fallbackProvider?.defaultModel || defaultAiSettings.model;
+  const normalizedActiveProviderId = shouldDefaultToKimi
+    ? (kimiProvider?.id || fallbackProvider?.id || null)
+    : (currentActiveProvider?.id || fallbackProvider?.id || null);
+  const normalizedActiveProvider = providers.find((provider) => provider.id === normalizedActiveProviderId) ?? fallbackProvider;
+  const normalizedActiveModel = shouldDefaultToKimi
+    ? normalizedActiveProvider?.defaultModel || defaultAiSettings.model
+    : ai.activeModel || normalizedActiveProvider?.defaultModel || normalizedModel;
+
+  const aiChanged = providersChanged
+    || ai.baseUrl !== normalizedBaseUrl
+    || ai.model !== normalizedModel
+    || ai.activeProviderId !== normalizedActiveProviderId
+    || ai.activeModel !== normalizedActiveModel
+    || ai.providers !== providers;
+
+  if (!aiChanged) {
+    return settings;
+  }
 
   const newSettings: PersistedSettingsV2 = {
     ...settings,
     ai: {
       ...ai,
       providers,
-      activeProviderId,
-      activeModel: ai.model || 'gpt-4o-mini',
+      baseUrl: normalizedBaseUrl,
+      model: normalizedModel,
+      activeProviderId: normalizedActiveProviderId,
+      activeModel: normalizedActiveModel,
     },
   };
 

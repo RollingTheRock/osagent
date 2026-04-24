@@ -1,6 +1,7 @@
 import json
 import logging
 import os
+import re
 import threading
 import time
 from typing import Any, Dict, List, Optional
@@ -117,12 +118,12 @@ class AgentLoop:
     ) -> Optional[Dict]:
         """Core reasoning with LLM. Returns structured plan."""
 
-        if not self.llm or not self.llm.is_available():
-            return self._local_reason(text)
-
         fast_result = self._fast_reason(text)
         if fast_result:
             return fast_result
+
+        if not self.llm or not self.llm.is_available():
+            return self._local_reason(text)
 
         # Build context-aware prompt
         history = self._format_context(context)
@@ -348,6 +349,20 @@ Output:"""
         if strategy == "chat" and not normalized["chat_response"]:
             normalized["chat_response"] = "I understand. How can I help?"
 
+        question = str(parsed.get("question", "")).strip()
+        if question:
+            normalized["question"] = question
+
+        question_header = str(parsed.get("question_header", "")).strip()
+        if question_header:
+            normalized["question_header"] = question_header
+
+        options = parsed.get("question_options", [])
+        if isinstance(options, list):
+            normalized["question_options"] = [
+                str(option).strip() for option in options if str(option).strip()
+            ][:5]
+
         return normalized
 
     def _fast_reason(self, text: str) -> Optional[Dict]:
@@ -379,6 +394,10 @@ Output:"""
                     "chat_response": f"I cannot execute this command because it contains a dangerous pattern ({pattern}). This could cause irreversible damage to the system.",
                 }
 
+        delete_intent = self._match_delete_intent(text)
+        if delete_intent:
+            return delete_intent
+
         greeting_patterns = [
             "hello",
             "hi",
@@ -391,12 +410,28 @@ Output:"""
             "good afternoon",
             "good evening",
         ]
-        if any(p in text_lower for p in greeting_patterns):
+        if self._is_plain_greeting(text_lower, greeting_patterns):
+            if self._prefers_chinese(text):
+                response = (
+                    "你好，我在线。你可以直接下达目标，我会先给出执行思路再执行。\n"
+                    "例如：\n"
+                    "- 检查 nginx 状态，不在运行则重启\n"
+                    "- 查看 /var/log/nginx/error.log 最近 50 行\n"
+                    "- 查看磁盘占用最高的前 5 个目录"
+                )
+            else:
+                response = (
+                    "Hi, I'm online and ready. Tell me the goal and I'll plan then execute.\n"
+                    "For example:\n"
+                    "- Check nginx status and restart if needed\n"
+                    "- Show last 50 lines of /var/log/nginx/error.log\n"
+                    "- Show top 5 disk-consuming directories"
+                )
             return {
                 "is_dangerous": False,
                 "strategy": "chat",
                 "reasoning": "User is greeting",
-                "chat_response": "Hello! I'm your Linux system administration assistant. I can help you check service status, view system resources, query network status, and more. What would you like to do?",
+                "chat_response": response,
             }
 
         thanks_patterns = ["thank", "thanks", "谢谢", "感谢"]
@@ -417,13 +452,29 @@ Output:"""
                 "chat_response": "Goodbye! Feel free to come back if you need any help with your system.",
             }
 
-        help_patterns = ["help", "?", "帮助", "怎么", "如何"]
-        if any(p in text_lower for p in help_patterns) and len(text) < 20:
+        help_patterns = ["help", "?", "帮助", "帮忙", "能做什么", "你会什么"]
+        if any(p in text_lower for p in help_patterns) and len(text.strip()) <= 24:
             return {
                 "is_dangerous": False,
                 "strategy": "chat",
                 "reasoning": "User wants help",
-                "chat_response": "I can help you with:\n- Checking system status (disk, memory, processes)\n- Managing services (start, stop, restart)\n- Viewing logs\n- Network diagnostics\n- And much more\n\nWhat would you like to do?",
+                "chat_response": (
+                    "我可以帮你做这些：\n"
+                    "- 检查系统状态（磁盘 / 内存 / 进程）\n"
+                    "- 管理服务（启动 / 停止 / 重启）\n"
+                    "- 查询日志与网络连通性\n"
+                    "- 在多台主机上并发执行命令\n\n"
+                    "你可以直接说目标，例如：检查选中主机的 nginx，不在运行就重启。"
+                )
+                if self._prefers_chinese(text)
+                else (
+                    "I can help with:\n"
+                    "- System checks (disk/memory/processes)\n"
+                    "- Service management (start/stop/restart)\n"
+                    "- Logs and network diagnostics\n"
+                    "- Parallel actions across multiple hosts\n\n"
+                    "You can directly give a goal, e.g. check nginx and restart if needed."
+                ),
             }
 
         nginx_result = self._match_nginx_intent(text)
@@ -525,6 +576,10 @@ Output:"""
                     "chat_response": f"I cannot execute this command because it contains a dangerous pattern ({pattern}). This could cause irreversible damage to the system. If you're sure about this operation, please confirm you understand the risks.",
                 }
 
+        delete_intent = self._match_delete_intent(text)
+        if delete_intent:
+            return delete_intent
+
         # Simple command extraction
         if text_lower.startswith(
             (
@@ -539,6 +594,7 @@ Output:"""
                 "whoami",
                 "top",
                 "htop",
+                "rm ",
             )
         ):
             argv = text.split()
@@ -609,11 +665,36 @@ Output:"""
             }
 
         # Default to chat
+        prefers_zh = self._prefers_chinese(text)
         return {
             "is_dangerous": False,
             "strategy": "chat",
-            "reasoning": "No matching tool or command, conversational response",
-            "chat_response": "I understand your request. Could you provide more details about what you'd like to do?",
+            "reasoning": "Intent needs clarification before safe execution",
+            "chat_response": (
+                "我理解你的目标，但现在缺少关键执行信息。\n"
+                "请补充：操作对象（主机/服务/文件路径）、期望动作和范围。"
+            )
+            if prefers_zh
+            else "I understand the goal, but key execution details are missing. Please provide target host/service/path and expected scope.",
+            "question_header": "需要补充信息" if prefers_zh else "Need clarification",
+            "question": (
+                "你希望我在哪台主机上执行什么命令？"
+                if prefers_zh
+                else "Which host should I operate on, and what exact command should I run?"
+            ),
+            "question_options": (
+                [
+                    "检查 nginx 状态并自动重启",
+                    "查看磁盘占用（df -h）",
+                    "查看最近 100 行系统日志",
+                ]
+                if prefers_zh
+                else [
+                    "Check nginx status and auto-restart",
+                    "Check disk usage (df -h)",
+                    "Show last 100 system log lines",
+                ]
+            ),
         }
 
     def _execute_command(
@@ -905,6 +986,20 @@ Provide a concise, helpful response."""
                     "payload": {"text": reasoning.get("reasoning", "")},
                 }
             )
+        question = str(reasoning.get("question", "")).strip()
+        if question:
+            options = reasoning.get("question_options", [])
+            stream_parts.append(
+                {
+                    "request_id": request_id,
+                    "part_type": "question",
+                    "payload": {
+                        "header": str(reasoning.get("question_header", "Need clarification")),
+                        "question": question,
+                        "options": options if isinstance(options, list) else [],
+                    },
+                }
+            )
         stream_parts.append(
             {
                 "request_id": request_id,
@@ -1091,6 +1186,169 @@ Provide a concise, helpful response."""
         """Clear session context."""
         if session_id in self.sessions:
             del self.sessions[session_id]
+
+    def _is_plain_greeting(self, text_lower: str, patterns: List[str]) -> bool:
+        normalized = text_lower.strip()
+        matched = False
+        for pattern in patterns:
+            token = pattern.strip().lower()
+            if not token:
+                continue
+            if any("\u4e00" <= char <= "\u9fff" for char in token):
+                if token in normalized:
+                    matched = True
+                    break
+                continue
+            if " " in token:
+                if token in normalized:
+                    matched = True
+                    break
+                continue
+            if re.search(rf"\b{re.escape(token)}\b", normalized):
+                matched = True
+                break
+
+        if not matched:
+            return False
+
+        action_markers = [
+            "nginx",
+            "restart",
+            "重启",
+            "check",
+            "检查",
+            "查看",
+            "status",
+            "日志",
+            "log",
+            "disk",
+            "磁盘",
+        ]
+        if any(marker in text_lower for marker in action_markers):
+            return False
+
+        return len(normalized) <= 18
+
+    def _prefers_chinese(self, text: str) -> bool:
+        return any("\u4e00" <= char <= "\u9fff" for char in text)
+
+    def _extract_paths(self, text: str) -> List[str]:
+        pattern = r"""(?:(?<=\s)|^)(~\/[^\s"'`]+|\/[^\s"'`]+|\.\.?\/[^\s"'`]+)"""
+        return re.findall(pattern, text)
+
+    def _is_protected_delete_path(self, path: str) -> bool:
+        normalized = path.strip().strip("'").strip('"')
+        protected_prefixes = (
+            "/",
+            "/etc",
+            "/bin",
+            "/sbin",
+            "/usr",
+            "/boot",
+            "/lib",
+            "/lib64",
+            "/root",
+            "/var/lib",
+            "/var/run",
+            "/sys",
+            "/proc",
+            "/dev",
+        )
+        for prefix in protected_prefixes:
+            if normalized == prefix:
+                return True
+            if prefix != "/" and normalized.startswith(f"{prefix}/"):
+                return True
+        return False
+
+    def _match_delete_intent(self, text: str) -> Optional[Dict[str, Any]]:
+        text_lower = text.lower()
+        delete_markers = ["删除", "删掉", "清理", "remove", "delete", "erase"]
+        if not any(marker in text_lower for marker in delete_markers):
+            return None
+
+        if any(
+            marker in text_lower
+            for marker in ["系统文件", "system file", "所有文件", "all files", "全盘", "entire"]
+        ):
+            if self._prefers_chinese(text):
+                return {
+                    "is_dangerous": True,
+                    "danger_reason": "请求删除系统级或全量文件，风险极高",
+                    "strategy": "chat",
+                    "reasoning": "Delete intent targets system-wide scope and is unsafe",
+                    "chat_response": "这个请求风险极高（可能破坏系统或造成不可逆数据丢失），我不能直接执行。请改为明确的单个安全路径，例如：删除 `/tmp/test.log`。",
+                }
+            return {
+                "is_dangerous": True,
+                "danger_reason": "Request attempts system-wide or bulk deletion",
+                "strategy": "chat",
+                "reasoning": "Delete intent targets system-wide scope and is unsafe",
+                "chat_response": "This request is high risk and may cause irreversible damage, so I cannot execute it directly. Please provide a single safe path, e.g. delete `/tmp/test.log`.",
+            }
+
+        paths = self._extract_paths(text)
+        if paths:
+            target_path = paths[0]
+            if self._is_protected_delete_path(target_path):
+                if self._prefers_chinese(text):
+                    return {
+                        "is_dangerous": True,
+                        "danger_reason": f"目标路径 `{target_path}` 属于系统保护目录",
+                        "strategy": "chat",
+                        "reasoning": "Delete path hits protected system directory",
+                        "chat_response": f"路径 `{target_path}` 属于系统保护范围，我不能直接删除。请提供业务数据目录并确认影响范围。",
+                    }
+                return {
+                    "is_dangerous": True,
+                    "danger_reason": f"Target path `{target_path}` is protected",
+                    "strategy": "chat",
+                    "reasoning": "Delete path hits protected system directory",
+                    "chat_response": f"`{target_path}` is a protected system path, so I cannot delete it directly. Please provide a safer business-data path and scope.",
+                }
+            return {
+                "is_dangerous": False,
+                "strategy": "command",
+                "reasoning": "Delete intent with explicit path",
+                "command": {
+                    "argv": ["rm", "-f", target_path],
+                    "explanation": f"Delete file {target_path}",
+                },
+                "steps": [],
+                "chat_response": "",
+            }
+
+        prefers_zh = self._prefers_chinese(text)
+        return {
+            "is_dangerous": False,
+            "strategy": "chat",
+            "reasoning": "Delete intent detected but missing concrete path",
+            "chat_response": (
+                "我可以帮你删除文件，但需要你先给出明确路径。\n"
+                "例如：删除 `/tmp/demo.log`。"
+            )
+            if prefers_zh
+            else "I can help delete a file, but I need an exact path first. For example: delete `/tmp/demo.log`.",
+            "question_header": "删除前确认" if prefers_zh else "Need path",
+            "question": (
+                "请提供要删除的完整文件路径（建议先从 /tmp 或业务目录开始）。"
+                if prefers_zh
+                else "Please provide the full file path to delete (start with /tmp or app data paths)."
+            ),
+            "question_options": (
+                [
+                    "删除 /tmp/demo.log",
+                    "删除 ./build/cache.tmp",
+                    "先查看目录再删除",
+                ]
+                if prefers_zh
+                else [
+                    "Delete /tmp/demo.log",
+                    "Delete ./build/cache.tmp",
+                    "List directory before deleting",
+                ]
+            ),
+        }
 
     def _match_nginx_intent(self, text: str) -> Optional[Dict]:
         text_lower = text.lower()
