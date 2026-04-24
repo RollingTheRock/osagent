@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>osagent Client needs microphone access for voice input in Global Agent.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>osagent Client needs local network access to connect to SSH servers and devices on your LAN.</string>
 	<key>NSPrivateLocalNetworkUsageDescription</key>

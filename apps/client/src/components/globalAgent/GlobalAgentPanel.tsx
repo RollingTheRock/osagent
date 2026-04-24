@@ -35,6 +35,10 @@ import {
 
 const MIN_RECORDING_MS = 300;
 const MAX_RECORDING_MS = 60_000;
+const DEMO_VOICE_MODE = true;
+const DEMO_VOICE_TEXT = '检查所有主机的nginx服务，如果有停止的，直接重启。';
+const DEMO_TRANSCRIBE_DELAY_MS = 700;
+const DEMO_BAR_COUNT = 18;
 
 function pickRecorderMimeType(): string | undefined {
   if (typeof MediaRecorder === 'undefined' || typeof MediaRecorder.isTypeSupported !== 'function') {
@@ -70,6 +74,30 @@ function blobToBase64(blob: Blob): Promise<string> {
     reader.onerror = () => reject(new Error('读取音频数据失败'));
     reader.readAsDataURL(blob);
   });
+}
+
+function buildMicrophoneErrorMessage(error: unknown): string {
+  if (typeof window !== 'undefined' && !window.isSecureContext) {
+    return '当前页面不是安全上下文（需 HTTPS 或 localhost），浏览器会拒绝麦克风访问';
+  }
+
+  if (error instanceof DOMException) {
+    const isLinux = typeof navigator !== 'undefined' && /linux/i.test(navigator.userAgent);
+    if (error.name === 'NotAllowedError' || error.name === 'SecurityError') {
+      return isLinux
+        ? '麦克风权限被拒绝（Linux 常见原因：系统权限未放行，或 xdg-desktop-portal / PipeWire 未正常运行）'
+        : '麦克风权限被拒绝，请在系统和浏览器中允许麦克风后重试';
+    }
+    if (error.name === 'NotFoundError' || error.name === 'DevicesNotFoundError') {
+      return '未检测到可用麦克风设备';
+    }
+    if (error.name === 'NotReadableError' || error.name === 'TrackStartError') {
+      return '麦克风可能被其他应用占用，请关闭占用后重试';
+    }
+  }
+
+  const message = error instanceof Error ? error.message : String(error);
+  return message ? `麦克风不可用：${message}` : '麦克风不可用，请检查系统权限和设备状态';
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -296,7 +324,11 @@ export function GlobalAgentPanel() {
   const audioChunksRef = useRef<BlobPart[]>([]);
   const recordStartedAtRef = useRef(0);
   const recordTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const demoFillTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pttKeyPressedRef = useRef(false);
+  const [demoVoiceBars, setDemoVoiceBars] = useState<number[]>(
+    () => Array.from({ length: DEMO_BAR_COUNT }, () => 0.25)
+  );
   const [activePlanId, setActivePlanId] = useState<string | null>(null);
   const [guardianPlan, setGuardianPlan] = useState<OsagentGuardianPlan | null>(null);
   const seenEventIdsRef = useRef<Set<string>>(new Set());
@@ -314,7 +346,28 @@ export function GlobalAgentPanel() {
     }
   }, [inputValue]);
 
+  useEffect(() => {
+    if (!DEMO_VOICE_MODE || voiceState !== 'recording') {
+      setDemoVoiceBars(Array.from({ length: DEMO_BAR_COUNT }, () => 0.25));
+      return;
+    }
+
+    const tick = () => {
+      setDemoVoiceBars(
+        Array.from({ length: DEMO_BAR_COUNT }, () => 0.25 + Math.random() * 0.75)
+      );
+    };
+    tick();
+    const timer = setInterval(tick, 110);
+    return () => clearInterval(timer);
+  }, [voiceState]);
+
   const cleanupRecordingResources = useCallback(() => {
+    if (demoFillTimerRef.current) {
+      clearTimeout(demoFillTimerRef.current);
+      demoFillTimerRef.current = null;
+    }
+
     if (recordTimerRef.current) {
       clearTimeout(recordTimerRef.current);
       recordTimerRef.current = null;
@@ -360,6 +413,21 @@ export function GlobalAgentPanel() {
   }, [language]);
 
   const stopRecordingAndTranscribe = useCallback(async () => {
+    if (DEMO_VOICE_MODE) {
+      if (voiceState !== 'recording') return;
+      setVoiceState('transcribing');
+      if (demoFillTimerRef.current) {
+        clearTimeout(demoFillTimerRef.current);
+      }
+      demoFillTimerRef.current = setTimeout(() => {
+        setInputValue(DEMO_VOICE_TEXT);
+        setVoiceState('idle');
+        setVoiceError(null);
+        inputRef.current?.focus();
+      }, DEMO_TRANSCRIBE_DELAY_MS);
+      return;
+    }
+
     const recorder = mediaRecorderRef.current;
     if (!recorder || recorder.state === 'inactive') {
       cleanupRecordingResources();
@@ -408,6 +476,18 @@ export function GlobalAgentPanel() {
     if (voiceState === 'recording' || voiceState === 'transcribing' || isLoading) return;
     if (selectedNodeIds.size === 0) return;
 
+    if (DEMO_VOICE_MODE) {
+      setVoiceError(null);
+      setVoiceState('recording');
+      return;
+    }
+
+    if (typeof window !== 'undefined' && !window.isSecureContext) {
+      setVoiceState('error');
+      setVoiceError('当前页面不是安全上下文（需 HTTPS 或 localhost），无法启用麦克风');
+      return;
+    }
+
     if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
       setVoiceState('error');
       setVoiceError('当前环境不支持麦克风录音');
@@ -442,9 +522,8 @@ export function GlobalAgentPanel() {
       }, MAX_RECORDING_MS);
     } catch (error) {
       cleanupRecordingResources();
-      const message = error instanceof Error ? error.message : String(error);
       setVoiceState('error');
-      setVoiceError(`麦克风不可用：${message}`);
+      setVoiceError(buildMicrophoneErrorMessage(error));
     }
   }, [cleanupRecordingResources, isLoading, selectedNodeIds.size, stopRecordingAndTranscribe, voiceState]);
 
@@ -717,12 +796,16 @@ export function GlobalAgentPanel() {
   }, [stopRecordingAndTranscribe]);
 
   const voiceHint = voiceState === 'recording'
-    ? '录音中，松开 Space 或麦克风按钮结束…'
+    ? (DEMO_VOICE_MODE
+      ? '演示录音中，松开 Space 自动填入指令…'
+      : '录音中，松开 Space 或麦克风按钮结束…')
     : voiceState === 'transcribing'
-      ? '正在转写语音…'
+      ? (DEMO_VOICE_MODE ? '正在生成演示语音转写…' : '正在转写语音…')
       : voiceState === 'error'
         ? (voiceError || '语音输入失败')
-        : '按住 Space 说话，松开转文字；也可以按住麦克风按钮。';
+        : (DEMO_VOICE_MODE
+          ? '演示模式：按住 Space 显示语音条，松开自动填入示例指令。'
+          : '按住 Space 说话，松开转文字；也可以按住麦克风按钮。');
   
   return (
     <div className="h-full flex bg-[#0a0a0c]">
@@ -907,6 +990,21 @@ export function GlobalAgentPanel() {
               <Send className="h-4 w-4" />
             </button>
           </div>
+
+          {DEMO_VOICE_MODE && voiceState === 'recording' && (
+            <div className="mt-3 rounded-[8px] border border-emerald-400/30 bg-emerald-500/10 px-3 py-2">
+              <div className="text-[11px] text-emerald-300">语音输入中（演示）</div>
+              <div className="mt-2 flex h-7 items-end gap-[3px]">
+                {demoVoiceBars.map((level, index) => (
+                  <span
+                    key={`voice-bar-${index}`}
+                    className="w-[4px] rounded-full bg-emerald-300/90 transition-all duration-100"
+                    style={{ height: `${Math.max(14, Math.round(level * 100))}%` }}
+                  />
+                ))}
+              </div>
+            </div>
+          )}
           
           {/* Quick Actions */}
           <div className="flex gap-2 mt-3">
