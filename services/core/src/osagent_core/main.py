@@ -10,6 +10,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 
 from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from typing import List, Optional, Dict, Any, AsyncGenerator
@@ -45,6 +46,21 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 app = FastAPI(title="osagent-core", version="0.1.0")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://localhost:1420",
+        "http://127.0.0.1:1420",
+        "tauri://localhost",
+        "http://tauri.localhost",
+        "https://tauri.localhost",
+    ],
+    allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$",
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 orchestrator: Optional[Orchestrator] = None
 agent_loop: Optional[AgentLoop] = None
@@ -858,6 +874,7 @@ async def process_intent_stream(request: IntentRequest):
             yield f"data: {json.dumps(part)}\n\n"
             await asyncio.sleep(0.05)
 
+        yield f"data: {json.dumps({'part_type': 'final_result', 'payload': result})}\n\n"
         yield f"data: {json.dumps({'part_type': 'final_summary', 'payload': {'status': result.get('status', 'completed'), 'request_id': request_id}})}\n\n"
         yield "data: [DONE]\n\n"
 
@@ -890,6 +907,7 @@ async def preview_intent_stream(request: IntentRequest):
             yield f"data: {json.dumps(part)}\n\n"
             await asyncio.sleep(0.05)
 
+        yield f"data: {json.dumps({'part_type': 'final_result', 'payload': result})}\n\n"
         yield f"data: {json.dumps({'part_type': 'final_summary', 'payload': {'status': result.get('status', 'completed'), 'request_id': request_id}})}\n\n"
         yield "data: [DONE]\n\n"
 

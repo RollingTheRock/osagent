@@ -29,8 +29,11 @@ import { useSessionTreeStore } from '../../store/sessionTreeStore';
 import { useAppStore } from '../../store/appStore';
 import {
   osagentApi,
+  type OsagentGlobalTask,
   type OsagentGuardianEvent,
   type OsagentGuardianPlan,
+  type OsagentIntentResponse,
+  type OsagentStreamPart,
 } from '../../osagent/api';
 
 const MIN_RECORDING_MS = 300;
@@ -98,6 +101,15 @@ interface HostResult {
   status: 'success' | 'failed' | 'running';
   output?: string;
   error?: string;
+}
+
+const MAX_OUTPUT_SNIPPET_CHARS = 240;
+const MAX_THINKING_SNIPPET_CHARS = 500;
+
+function toSnippet(value: unknown, maxChars = MAX_OUTPUT_SNIPPET_CHARS): string {
+  const text = String(value ?? '').trim();
+  if (!text) return '';
+  return text.length <= maxChars ? text : `${text.slice(0, maxChars)}…`;
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -206,11 +218,40 @@ function ChatBubble({ message }: { message: ChatMessage }) {
         
         {/* Host Results (for assistant messages) */}
         {!isUser && message.hostResults && message.hostResults.length > 0 && (
-          <div className="flex flex-wrap gap-2 mt-2">
-            {message.hostResults.map((result, idx) => (
-              <HostResultBadge key={idx} result={result} />
-            ))}
-          </div>
+          <>
+            <div className="flex flex-wrap gap-2 mt-2">
+              {message.hostResults.map((result, idx) => (
+                <HostResultBadge key={idx} result={result} />
+              ))}
+            </div>
+
+            <div className="mt-2 space-y-1.5">
+              {message.hostResults.map((result, idx) => {
+                const output = toSnippet(result.output);
+                const error = toSnippet(result.error);
+                if (!output && !error) return null;
+
+                return (
+                  <div
+                    key={`detail-${idx}`}
+                    className="rounded-[6px] border border-[#2a2a31] bg-[#111117] px-2 py-1.5"
+                  >
+                    <div className="text-[10px] text-[#7c7c88]">{result.host}</div>
+                    {output && (
+                      <div className="mt-0.5 text-[11px] text-[#cfcfd7] whitespace-pre-wrap break-all">
+                        {output}
+                      </div>
+                    )}
+                    {error && (
+                      <div className="mt-0.5 text-[11px] text-rose-300 whitespace-pre-wrap break-all">
+                        {error}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </>
         )}
         
         {/* Timestamp */}
@@ -238,6 +279,258 @@ function formatGuardianEvent(event: OsagentGuardianEvent): string {
     return `异常已恢复：${host} 已重新健康。`;
   }
   return event.message || event.type;
+}
+
+function shouldUseNginxWorkflow(commandText: string): boolean {
+  const text = commandText.toLowerCase();
+  const hasNginx = text.includes('nginx');
+  const hasCheck = /(检查|查看|status|check|是否|running|运行|停止|stopped|not running)/i.test(text);
+  const hasRestart = /(重启|restart|拉起|启动)/i.test(text);
+  return hasNginx && hasCheck && hasRestart;
+}
+
+function toStreamPartPayload(part: Record<string, unknown>): Record<string, unknown> {
+  const payload = part.payload;
+  return payload && typeof payload === 'object' ? payload as Record<string, unknown> : {};
+}
+
+function extractIntentThinking(response: OsagentIntentResponse): string {
+  const chunks = (response.stream_parts || [])
+    .filter((part) => String(part.part_type || '') === 'thinking')
+    .map((part) => toSnippet(toStreamPartPayload(part).text, MAX_THINKING_SNIPPET_CHARS))
+    .filter(Boolean);
+  if (!chunks.length) return '';
+  return chunks.join('\n');
+}
+
+function extractIntentPlanDraft(response: OsagentIntentResponse): string {
+  const planPart = (response.stream_parts || []).find(
+    (part) => String(part.part_type || '') === 'plan_draft' || String(part.part_type || '') === 'tool_call',
+  );
+  if (!planPart) return '';
+
+  const payload = toStreamPartPayload(planPart);
+  const capability = String(payload.capability || payload.name || '').trim();
+  const argvRaw = payload.argv;
+  const argv = Array.isArray(argvRaw)
+    ? argvRaw.map((item) => String(item)).join(' ')
+    : '';
+  const argsText = payload.arguments && typeof payload.arguments === 'object'
+    ? JSON.stringify(payload.arguments)
+    : '';
+
+  return [capability && `能力：${capability}`, argv && `命令：${argv}`, argsText && `参数：${argsText}`]
+    .filter(Boolean)
+    .join('\n');
+}
+
+function formatExecutionRows(rows: Array<Record<string, unknown>>): string {
+  if (!rows.length) return '';
+
+  const lines = rows.map((item) => {
+    const host = String(item.host || 'unknown');
+    const status = String(item.status || 'unknown');
+    const duration = Number(item.duration_ms || 0);
+    const summary = toSnippet(item.summary || item.stdout || item.stderr);
+    const suffix = summary ? `：${summary}` : '';
+    return `- ${host} [${status}]${duration > 0 ? ` (${duration}ms)` : ''}${suffix}`;
+  });
+  return `主机执行详情：\n${lines.join('\n')}`;
+}
+
+function formatStreamEvent(part: OsagentStreamPart): string {
+  const payload = toStreamPartPayload(part as Record<string, unknown>);
+  const type = String(part.part_type || '');
+
+  if (type === 'tool_call') {
+    const toolName = String(payload.name || payload.capability || 'unknown_tool');
+    return `调用工具：${toolName}`;
+  }
+  if (type === 'tool_progress') {
+    const toolName = String(payload.capability || 'unknown_tool');
+    return `工具执行中：${toolName}`;
+  }
+  if (type === 'plan_draft') {
+    const capability = String(payload.capability || '');
+    const argv = Array.isArray(payload.argv) ? payload.argv.map((item) => String(item)).join(' ') : '';
+    return `计划草案：${[capability, argv].filter(Boolean).join(' / ') || '已生成'}`;
+  }
+  if (type === 'policy_precheck') {
+    return `策略预检：${String(payload.decision || 'unknown')}`;
+  }
+  if (type === 'approval_request') {
+    return '收到高风险审批请求';
+  }
+  if (type === 'question') {
+    return `澄清问题：${toSnippet(payload.text || payload.question, 120)}`;
+  }
+  if (type === 'error') {
+    return `错误：${toSnippet(payload.message || payload.error, 120)}`;
+  }
+  if (type === 'final_summary') {
+    return `执行状态：${String(payload.status || 'unknown')}`;
+  }
+
+  return '';
+}
+
+function toHostResultsFromIntent(response: OsagentIntentResponse): HostResult[] | undefined {
+  const rows = response.results || [];
+  if (!rows.length) return undefined;
+
+  return rows.map((item) => ({
+    host: item.host || 'unknown',
+    status: item.status === 'ok' ? 'success' : item.status === 'running' ? 'running' : 'failed',
+    output: toSnippet(item.summary || item.stdout),
+    error: toSnippet(item.stderr),
+  }));
+}
+
+function summarizeIntentResponse(response: OsagentIntentResponse): string {
+  const status = response.status || 'unknown';
+  const thinking = extractIntentThinking(response);
+  const planDraft = extractIntentPlanDraft(response);
+  const detail = formatExecutionRows((response.results || []) as Array<Record<string, unknown>>);
+  const sections: string[] = [];
+
+  if (status === 'success') {
+    const total = response.results?.length || 0;
+    const succeeded = (response.results || []).filter((item) => item.status === 'ok').length;
+    const failed = total - succeeded;
+    sections.push(response.message?.trim() || `执行完成：成功 ${succeeded}，失败 ${failed}。`);
+    sections.push(`结果统计：成功 ${succeeded}，失败 ${failed}。`);
+  } else if (status === 'chat') {
+    sections.push(response.message || '已返回对话响应。');
+  } else if (status === 'blocked') {
+    sections.push(response.message || `请求被安全策略拦截：${response.danger_reason || '危险操作'}`);
+  } else if (status === 'needs_approval') {
+    const tags = response.danger_tags?.join(', ') || 'high-risk';
+    sections.push(`该操作需要人工确认后才能继续。风险标签：${tags}`);
+  } else if (status === 'denied') {
+    const reasons = (response.reasons || []).join('；') || '策略拒绝';
+    sections.push(`策略拒绝执行：${reasons}`);
+  } else {
+    sections.push(response.message || `执行失败（status=${status}）。`);
+  }
+
+  if (response.running_state?.description) {
+    sections.push(`运行状态：${String(response.running_state.description)}`);
+  }
+  if (planDraft) {
+    sections.push(`执行计划：\n${planDraft}`);
+  }
+  if (thinking) {
+    sections.push(`思考过程（摘要）：\n${thinking}`);
+  }
+  if (detail) {
+    sections.push(detail);
+  }
+
+  return sections.filter(Boolean).join('\n\n');
+}
+
+function toStepResult(value: unknown): Record<string, unknown> | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  return value as Record<string, unknown>;
+}
+
+function toHostResultsFromStepResult(stepResult: Record<string, unknown> | undefined): HostResult[] {
+  if (!stepResult) return [];
+  const rows = Array.isArray(stepResult.results) ? stepResult.results : [];
+  return rows.map((item) => {
+    const row = item as Record<string, unknown>;
+    const status = String(row.status || 'unknown');
+    return {
+      host: String(row.host || 'unknown'),
+      status: status === 'ok' ? 'success' : status === 'running' ? 'running' : 'failed',
+      output: toSnippet(row.summary || row.stdout),
+      error: toSnippet(row.stderr),
+    };
+  });
+}
+
+function toHostResultsFromGlobalTask(task: OsagentGlobalTask): HostResult[] | undefined {
+  const stepResults = (task.step_results || {}) as Record<string, unknown>;
+  const fromVerify = toHostResultsFromStepResult(toStepResult(stepResults.verify));
+  if (fromVerify.length) return fromVerify;
+  const fromRestart = toHostResultsFromStepResult(toStepResult(stepResults.restart_if_needed));
+  if (fromRestart.length) return fromRestart;
+  const fromCheck = toHostResultsFromStepResult(toStepResult(stepResults.check));
+  if (fromCheck.length) return fromCheck;
+
+  const assessment = task.host_assessment || {};
+  const running = assessment.running || [];
+  const stopped = assessment.stopped || [];
+  const unreachable = assessment.unreachable || [];
+  const unknown = assessment.unknown || [];
+
+  const rows: HostResult[] = [
+    ...running.map((host) => ({ host, status: 'success' as const, output: 'service running' })),
+    ...stopped.map((host) => ({ host, status: 'failed' as const, error: 'service stopped' })),
+    ...unreachable.map((host) => ({ host, status: 'failed' as const, error: 'host unreachable' })),
+    ...unknown.map((host) => ({ host, status: 'running' as const, output: 'state unknown' })),
+  ];
+  return rows.length ? rows : undefined;
+}
+
+function formatGlobalTaskEvent(event: { type?: string; message?: string; created_at?: number }): string {
+  const ts = event.created_at ? new Date(event.created_at * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
+  const label = event.message || event.type || 'event';
+  return `${ts ? `[${ts}] ` : ''}${label}`;
+}
+
+function formatGlobalStepSummary(task: OsagentGlobalTask): string {
+  const stepResults = (task.step_results || {}) as Record<string, unknown>;
+  const rows: string[] = [];
+  const ordered: Array<{ id: string; title: string }> = [
+    { id: 'check', title: '步骤1 检查服务状态' },
+    { id: 'restart_if_needed', title: '步骤2 条件重启服务' },
+    { id: 'verify', title: '步骤3 重启后验证' },
+  ];
+
+  for (const step of ordered) {
+    const result = toStepResult(stepResults[step.id]);
+    if (!result) continue;
+    const status = String(result.status || 'unknown');
+    const message = toSnippet(result.message);
+    const detail = formatExecutionRows(Array.isArray(result.results) ? result.results as Array<Record<string, unknown>> : []);
+    rows.push(
+      `${step.title}：${status}${message ? `（${message}）` : ''}${detail ? `\n${detail}` : ''}`,
+    );
+  }
+
+  return rows.join('\n\n');
+}
+
+function summarizeGlobalTask(task: OsagentGlobalTask): string {
+  const summary = task.summary?.trim() || `全局任务状态：${task.status}`;
+  const sections: string[] = [summary];
+
+  if (task.status === 'awaiting_approval') {
+    const hosts = task.pending_approval?.hosts || [];
+    sections.push(`待审批主机：${hosts.join('、') || 'unknown'}。请输入“批准重启”继续。`);
+  }
+
+  const assessment = task.host_assessment || {};
+  const assessmentLines = [
+    `运行中：${(assessment.running || []).join('、') || '无'}`,
+    `已停止：${(assessment.stopped || []).join('、') || '无'}`,
+    `不可达：${(assessment.unreachable || []).join('、') || '无'}`,
+    `未知：${(assessment.unknown || []).join('、') || '无'}`,
+  ];
+  sections.push(`主机评估：\n- ${assessmentLines.join('\n- ')}`);
+
+  const stepSummary = formatGlobalStepSummary(task);
+  if (stepSummary) {
+    sections.push(stepSummary);
+  }
+
+  const events = (task.events || []).slice(-6).map((event) => `- ${formatGlobalTaskEvent(event)}`).join('\n');
+  if (events) {
+    sections.push(`执行时间线：\n${events}`);
+  }
+
+  return sections.join('\n\n');
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -281,7 +574,13 @@ export function GlobalAgentPanel() {
     {
       id: 'welcome',
       role: 'assistant',
-      content: '你好！我是Global Agent，可以派发守护子 Agent 到多台服务器。\n\n你可以说：\n• "开始守护这两台主机"\n• "停止守护"\n• "查看守护状态"',
+      content:
+        '你好！我是 Global Agent，已接通后端全局编排与多机执行。\n\n' +
+        '你可以直接说：\n' +
+        '• "检查这几台机器 nginx 状态"\n' +
+        '• "如果 nginx 停止就重启"\n' +
+        '• "查看磁盘使用量"\n' +
+        '• "开始守护这几台主机"',
       timestamp: Date.now(),
     },
   ]);
@@ -300,6 +599,10 @@ export function GlobalAgentPanel() {
   const [activePlanId, setActivePlanId] = useState<string | null>(null);
   const [guardianPlan, setGuardianPlan] = useState<OsagentGuardianPlan | null>(null);
   const seenEventIdsRef = useRef<Set<string>>(new Set());
+  const [activeGlobalTask, setActiveGlobalTask] = useState<OsagentGlobalTask | null>(null);
+  const [pendingGlobalApprovalTaskId, setPendingGlobalApprovalTaskId] = useState<string | null>(null);
+  const seenGlobalEventIdsRef = useRef<Set<string>>(new Set());
+  const lastGlobalTaskStatusRef = useRef<OsagentGlobalTask['status'] | null>(null);
   
   // 自动滚动到底部
   useEffect(() => {
@@ -564,6 +867,87 @@ export function GlobalAgentPanel() {
       window.clearInterval(timer);
     };
   }, [activePlanId]);
+
+  useEffect(() => {
+    if (!activeGlobalTask || !activeGlobalTask.task_id) return;
+    if (!['running', 'awaiting_approval'].includes(activeGlobalTask.status)) return;
+
+    let disposed = false;
+    const taskId = activeGlobalTask.task_id;
+
+    const pollTask = async () => {
+      try {
+        const [taskResp, eventsResp] = await Promise.all([
+          osagentApi.getGlobalTask(taskId),
+          osagentApi.getGlobalTaskEvents(taskId),
+        ]);
+        if (disposed) return;
+        const task = taskResp.task;
+
+        const unseenEvents = eventsResp.events.filter((event) => {
+          if (seenGlobalEventIdsRef.current.has(event.event_id)) return false;
+          seenGlobalEventIdsRef.current.add(event.event_id);
+          return true;
+        });
+        if (unseenEvents.length > 0) {
+          const eventLines = unseenEvents.map((event) => `- ${formatGlobalTaskEvent(event)}`).join('\n');
+          setMessages((prev) => [
+            ...prev,
+            {
+              id: `global-events-${Date.now()}`,
+              role: 'assistant',
+              content: `全局任务进展：\n${eventLines}`,
+              timestamp: Date.now(),
+            },
+          ]);
+        }
+
+        const previousStatus = lastGlobalTaskStatusRef.current;
+        lastGlobalTaskStatusRef.current = task.status;
+
+        setActiveGlobalTask(task);
+        if (task.status === 'awaiting_approval') {
+          setPendingGlobalApprovalTaskId(task.task_id);
+        } else if (task.status === 'completed' || task.status === 'failed') {
+          setPendingGlobalApprovalTaskId(null);
+          if (previousStatus && previousStatus !== task.status) {
+            setMessages((prev) => [
+              ...prev,
+              {
+                id: `global-final-${Date.now()}`,
+                role: 'assistant',
+                content: `全局任务 ${task.task_id} 已${task.status === 'completed' ? '完成' : '失败'}。\n\n${summarizeGlobalTask(task)}`,
+                timestamp: Date.now(),
+                hostResults: toHostResultsFromGlobalTask(task),
+              },
+            ]);
+          }
+        }
+      } catch (error) {
+        if (disposed) return;
+        const errorMessage = error instanceof Error ? error.message : String(error);
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: `global-task-poll-error-${Date.now()}`,
+            role: 'system',
+            content: `全局任务状态拉取失败：${errorMessage}`,
+            timestamp: Date.now(),
+          },
+        ]);
+      }
+    };
+
+    void pollTask();
+    const timer = window.setInterval(() => {
+      void pollTask();
+    }, 3000);
+
+    return () => {
+      disposed = true;
+      window.clearInterval(timer);
+    };
+  }, [activeGlobalTask]);
   
   const toggleNodeSelection = (nodeId: string) => {
     setSelectedNodeIds(prev => {
@@ -587,7 +971,7 @@ export function GlobalAgentPanel() {
   
   const handleSend = useCallback(async () => {
     if (!inputValue.trim() || isLoading) return;
-    
+
     const commandText = inputValue.trim();
     const userMessage: ChatMessage = {
       id: `user-${Date.now()}`,
@@ -595,15 +979,78 @@ export function GlobalAgentPanel() {
       content: commandText,
       timestamp: Date.now(),
     };
-    
+
     setMessages(prev => [...prev, userMessage]);
     setInputValue('');
     setIsLoading(true);
 
-    const isStopCommand = /停止|stop|结束守护|pause/i.test(commandText);
+    const startGuardianRegex = /(开始|启动|start).*(守护|guardian)|(守护).*(开始|启动|start)/i;
+    const stopGuardianRegex = /(停止|结束|stop|pause).*(守护|guardian)|(守护).*(停止|结束|stop|pause)/i;
+    const guardianStatusRegex = /(守护).*(状态|status|进展)|(状态|status).*(守护|guardian)/i;
+    const approveRegex = /(批准|approve|同意|继续|确认执行|allow)/i;
+    const rejectRegex = /(拒绝|reject|取消批准|deny)/i;
 
     try {
-      if (isStopCommand && activePlanId) {
+      if (pendingGlobalApprovalTaskId && approveRegex.test(commandText)) {
+        const approveResp = await osagentApi.approveGlobalTask(pendingGlobalApprovalTaskId, {
+          approvedBy: 'desktop-shell',
+          note: 'approved from global agent GUI',
+        });
+        const task = approveResp.task;
+        setActiveGlobalTask(task);
+        lastGlobalTaskStatusRef.current = task.status;
+        seenGlobalEventIdsRef.current = new Set((task.events || []).map((event) => event.event_id));
+        setPendingGlobalApprovalTaskId(task.status === 'awaiting_approval' ? task.task_id : null);
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: `assistant-global-approve-${Date.now()}`,
+            role: 'assistant',
+            content: `已批准全局任务 ${task.task_id}。\n${summarizeGlobalTask(task)}`,
+            timestamp: Date.now(),
+            hostResults: toHostResultsFromGlobalTask(task),
+          },
+        ]);
+        return;
+      }
+
+      if (pendingGlobalApprovalTaskId && rejectRegex.test(commandText)) {
+        setPendingGlobalApprovalTaskId(null);
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: `assistant-global-reject-${Date.now()}`,
+            role: 'assistant',
+            content: `已取消任务 ${pendingGlobalApprovalTaskId} 的待批准操作。`,
+            timestamp: Date.now(),
+          },
+        ]);
+        return;
+      }
+
+      const selectedReadyNodes = nodes
+        .filter((node) => selectedNodeIds.has(node.id))
+        .filter((node) => node.status !== 'offline');
+
+      if (selectedReadyNodes.length === 0) {
+        throw new Error('请选择至少一个在线节点');
+      }
+
+      const targetHosts = selectedReadyNodes.map((node) => node.targetHost);
+
+      if (stopGuardianRegex.test(commandText)) {
+        if (!activePlanId) {
+          setMessages((prev) => [
+            ...prev,
+            {
+              id: `assistant-stop-no-plan-${Date.now()}`,
+              role: 'assistant',
+              content: '当前没有运行中的守护计划。',
+              timestamp: Date.now(),
+            },
+          ]);
+          return;
+        }
         const stopResp = await osagentApi.stopGuardianPlan(activePlanId);
         setGuardianPlan(stopResp.plan);
         setMessages((prev) => [
@@ -615,58 +1062,220 @@ export function GlobalAgentPanel() {
             timestamp: Date.now(),
           },
         ]);
-        setIsLoading(false);
         return;
       }
 
-      const selectedReadyNodes = nodes
-        .filter((node) => selectedNodeIds.has(node.id))
-        .filter((node) => node.status !== 'offline')
-        .slice(0, 2);
-
-      if (selectedReadyNodes.length === 0) {
-        throw new Error('请选择至少一个在线节点');
+      if (guardianStatusRegex.test(commandText)) {
+        if (!activePlanId) {
+          setMessages((prev) => [
+            ...prev,
+            {
+              id: `assistant-status-no-plan-${Date.now()}`,
+              role: 'assistant',
+              content: '当前没有活跃的守护计划。',
+              timestamp: Date.now(),
+            },
+          ]);
+          return;
+        }
+        const planResp = await osagentApi.getGuardianPlan(activePlanId);
+        setGuardianPlan(planResp.plan);
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: `assistant-status-${Date.now()}`,
+            role: 'assistant',
+            content: `守护计划 ${planResp.plan.plan_id} 状态：${planResp.plan.status}，cycle=${planResp.plan.cycle_count ?? 0}。\n${planResp.plan.summary || '等待下一轮巡检结果。'}`,
+            timestamp: Date.now(),
+          },
+        ]);
+        return;
       }
 
-      const targetHosts = selectedReadyNodes.map((node) => node.targetHost);
-      const processName = `guardian-demo-bin-${Date.now().toString(36).slice(-6)}`;
+      if (startGuardianRegex.test(commandText)) {
+        const processName = `guardian-demo-bin-${Date.now().toString(36).slice(-6)}`;
+        const createResp = await osagentApi.createGuardianPlan({
+          name: `guardian-${Date.now()}`,
+          targetHosts,
+          processName,
+          processRuntimeSeconds: 45,
+          checkIntervalSeconds: 5,
+          envTag: 'dev',
+          dryRun: false,
+          autoStart: true,
+          bootstrapDemoProcess: true,
+        });
 
-      const createResp = await osagentApi.createGuardianPlan({
-        name: `guardian-${Date.now()}`,
-        targetHosts,
-        processName,
-        processRuntimeSeconds: 45,
-        checkIntervalSeconds: 5,
-        envTag: 'dev',
-        dryRun: false,
-        autoStart: true,
-        bootstrapDemoProcess: true,
-      });
+        setActivePlanId(createResp.plan.plan_id);
+        setGuardianPlan(createResp.plan);
+        seenEventIdsRef.current = new Set(
+          (createResp.plan.events || []).map((event) => event.event_id),
+        );
 
-      setActivePlanId(createResp.plan.plan_id);
-      setGuardianPlan(createResp.plan);
-      seenEventIdsRef.current = new Set(
-        (createResp.plan.events || []).map((event) => event.event_id),
-      );
+        const scopedHosts = selectedReadyNodes.map((node) => node.host).join('、');
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: `assistant-start-${Date.now()}`,
+            role: 'assistant',
+            content:
+              `已启动守护计划 ${createResp.plan.plan_id}。\n` +
+              `${selectedReadyNodes.length} 个子 Agent 正在守护：${scopedHosts}。\n` +
+              '演示进程会在约 45 秒后自然退出，届时会自动触发告警与诊断建议。',
+            timestamp: Date.now(),
+            hostResults: selectedReadyNodes.map((node) => ({
+              host: node.host,
+              status: 'running',
+              output: 'Guardian sub-agent monitoring',
+            })),
+          },
+        ]);
+        return;
+      }
 
-      const scopedHosts = selectedReadyNodes.map((node) => node.host).join('、');
+      if (shouldUseNginxWorkflow(commandText)) {
+        const planResp = await osagentApi.createGlobalTask({
+          workflow: 'nginx_check_restart_if_stopped',
+          text: commandText,
+          serviceName: 'nginx',
+          targetHosts,
+          envTag: 'dev',
+          dryRun: false,
+          user: 'desktop-shell',
+        });
+        const runResp = await osagentApi.runGlobalTask(planResp.task.task_id);
+        const task = runResp.task;
+        setActiveGlobalTask(task);
+        lastGlobalTaskStatusRef.current = task.status;
+        seenGlobalEventIdsRef.current = new Set((task.events || []).map((event) => event.event_id));
+        setPendingGlobalApprovalTaskId(task.status === 'awaiting_approval' ? task.task_id : null);
+
+        const approvalHint = task.status === 'awaiting_approval'
+          ? '\n\n检测到重启需要审批，输入“批准重启”继续执行。'
+          : '';
+
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: `assistant-global-${Date.now()}`,
+            role: 'assistant',
+            content: `全局任务 ${task.task_id} 已执行。\n${summarizeGlobalTask(task)}${approvalHint}`,
+            timestamp: Date.now(),
+            hostResults: toHostResultsFromGlobalTask(task),
+          },
+        ]);
+        return;
+      }
+
+      const liveMessageId = `assistant-intent-live-${Date.now()}`;
+      const liveStartedAt = Date.now();
+      const thinkingLines: string[] = [];
+      const eventLines: string[] = [];
+      const hostResultsByHost = new Map<string, HostResult>();
+
+      const renderLiveContent = (): string => {
+        const sections: string[] = ['正在执行中…'];
+        if (thinkingLines.length) {
+          sections.push(`思考过程（实时）：\n- ${thinkingLines.slice(-6).join('\n- ')}`);
+        }
+        if (eventLines.length) {
+          sections.push(`执行进展（实时）：\n- ${eventLines.slice(-8).join('\n- ')}`);
+        }
+        return sections.join('\n\n');
+      };
+
+      const syncLiveMessage = () => {
+        const hostResults = Array.from(hostResultsByHost.values());
+        setMessages((prev) => prev.map((message) => (
+          message.id === liveMessageId
+            ? {
+                ...message,
+                content: renderLiveContent(),
+                hostResults: hostResults.length ? hostResults : undefined,
+              }
+            : message
+        )));
+      };
+
       setMessages((prev) => [
         ...prev,
         {
-          id: `assistant-start-${Date.now()}`,
+          id: liveMessageId,
           role: 'assistant',
-          content:
-            `已启动守护计划 ${createResp.plan.plan_id}。\n` +
-            `两个子 Agent 正在守护：${scopedHosts}。\n` +
-            '演示进程会在约 45 秒后自然退出，届时会自动触发告警与诊断建议。',
-          timestamp: Date.now(),
-          hostResults: selectedReadyNodes.map((node) => ({
-            host: node.host,
-            status: 'running',
-            output: 'Guardian sub-agent monitoring',
-          })),
+          content: '正在分析你的请求…',
+          timestamp: liveStartedAt,
         },
       ]);
+
+      const onStreamPart = (part: OsagentStreamPart) => {
+        const payload = toStreamPartPayload(part as Record<string, unknown>);
+        const partType = String(part.part_type || '');
+
+        if (partType === 'thinking' || partType === 'reasoning_delta' || partType === 'text_delta') {
+          const text = toSnippet(payload.text || payload.content || payload.delta, MAX_THINKING_SNIPPET_CHARS);
+          if (text && thinkingLines[thinkingLines.length - 1] !== text) {
+            thinkingLines.push(text);
+          }
+        }
+        if (partType === 'question') {
+          const questionText = toSnippet(payload.question || payload.text, MAX_THINKING_SNIPPET_CHARS);
+          if (questionText && thinkingLines[thinkingLines.length - 1] !== questionText) {
+            thinkingLines.push(`需要你确认：${questionText}`);
+          }
+        }
+
+        if (partType === 'tool_result') {
+          const host = String(payload.host || 'unknown');
+          const success = payload.success === true || String(payload.status || '').toLowerCase() === 'ok';
+          hostResultsByHost.set(host, {
+            host,
+            status: success ? 'success' : 'failed',
+            output: toSnippet(payload.output || payload.summary),
+            error: toSnippet(payload.error),
+          });
+        }
+
+        const eventText = formatStreamEvent(part);
+        if (eventText && eventLines[eventLines.length - 1] !== eventText) {
+          eventLines.push(eventText);
+        }
+
+        syncLiveMessage();
+      };
+
+      let intentResp: OsagentIntentResponse;
+      try {
+        intentResp = await osagentApi.streamIntent({
+          text: commandText,
+          sessionId: 'global-agent-gui',
+          targetHosts,
+          envTag: 'dev',
+          dryRun: false,
+          user: 'desktop-shell',
+        }, { onPart: onStreamPart });
+      } catch (streamError) {
+        eventLines.push(`流式通道不可用，降级为普通执行：${toSnippet(streamError instanceof Error ? streamError.message : String(streamError), 120)}`);
+        syncLiveMessage();
+        intentResp = await osagentApi.executeIntent({
+          text: commandText,
+          sessionId: 'global-agent-gui',
+          targetHosts,
+          envTag: 'dev',
+          dryRun: false,
+          user: 'desktop-shell',
+        });
+      }
+
+      setMessages((prev) => prev.map((message) => (
+        message.id === liveMessageId
+          ? {
+              ...message,
+              content: summarizeIntentResponse(intentResp),
+              timestamp: Date.now(),
+              hostResults: toHostResultsFromIntent(intentResp),
+            }
+          : message
+      )));
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : String(error);
       setMessages((prev) => [
@@ -674,14 +1283,14 @@ export function GlobalAgentPanel() {
         {
           id: `assistant-error-${Date.now()}`,
           role: 'assistant',
-          content: `守护计划启动失败：${errorMessage}`,
+          content: `执行失败：${errorMessage}`,
           timestamp: Date.now(),
         },
       ]);
     } finally {
       setIsLoading(false);
     }
-  }, [activePlanId, inputValue, isLoading, nodes, selectedNodeIds]);
+  }, [activePlanId, inputValue, isLoading, nodes, pendingGlobalApprovalTaskId, selectedNodeIds]);
   
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'Enter' && !e.shiftKey) {
@@ -814,6 +1423,36 @@ export function GlobalAgentPanel() {
             </div>
           )}
 
+          {activeGlobalTask && (
+            <div className="mb-4 rounded-[10px] border border-[#2a2a31] bg-[#14141a] p-4">
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-[12px] text-[#9a9aa3]">
+                  全局任务：<span className="text-white">{activeGlobalTask.task_id}</span>
+                </div>
+                <div className={cn(
+                  'text-[12px]',
+                  activeGlobalTask.status === 'completed'
+                    ? 'text-emerald-300'
+                    : activeGlobalTask.status === 'failed'
+                      ? 'text-rose-300'
+                      : activeGlobalTask.status === 'awaiting_approval'
+                        ? 'text-amber-300'
+                        : 'text-indigo-300'
+                )}>
+                  {activeGlobalTask.status}
+                </div>
+              </div>
+              <div className="mt-2 text-[12px] text-[#7f7f89]">
+                {summarizeGlobalTask(activeGlobalTask)}
+              </div>
+              {pendingGlobalApprovalTaskId && (
+                <div className="mt-3 rounded-[6px] border border-[#47351b] bg-[#2a2114] p-3 text-[12px] text-amber-100">
+                  该任务等待批准后才能执行重启。输入“批准重启”继续，输入“拒绝重启”取消。
+                </div>
+              )}
+            </div>
+          )}
+
           {messages.map(message => (
             <ChatBubble key={message.id} message={message} />
           ))}
@@ -859,7 +1498,7 @@ export function GlobalAgentPanel() {
               onChange={(e) => setInputValue(e.target.value)}
               onKeyDown={handleKeyDown}
               placeholder={selectedCount > 0 
-                ? "输入守护指令，例如：开始守护这两台主机..." 
+                ? "输入全局指令，例如：如果 nginx 停止就重启..." 
                 : "请先选择目标节点..."
               }
               disabled={selectedCount === 0 || isLoading}
@@ -910,7 +1549,13 @@ export function GlobalAgentPanel() {
           
           {/* Quick Actions */}
           <div className="flex gap-2 mt-3">
-            {['开始守护这两台主机', '查看守护状态', '停止守护'].map((action) => (
+            {[
+              '检查 nginx 状态',
+              '如果 nginx 停止就重启',
+              pendingGlobalApprovalTaskId ? '批准重启' : '查看磁盘使用量',
+              '开始守护这几台主机',
+              '停止守护',
+            ].map((action) => (
               <button
                 key={action}
                 onClick={() => setInputValue(action)}

@@ -103,9 +103,24 @@ def from_stream_part(stream_part: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             return text_part(str(text))
         return None
 
-    if part_type == "reasoning_delta":
+    if part_type in {"reasoning_delta", "thinking"}:
         text = payload.get("text", "")
         return reasoning_part(str(text)) if text else None
+
+    if part_type == "tool_call":
+        capability = str(payload.get("name") or payload.get("capability") or "tool")
+        arguments = payload.get("arguments", {})
+        if isinstance(arguments, list):
+            arguments = {"argv": arguments}
+        return tool_call_part(
+            capability,
+            arguments if isinstance(arguments, dict) else {},
+            status=str(payload.get("status", "completed")),
+        )
+
+    if part_type == "tool_result":
+        capability = str(payload.get("tool_name") or payload.get("capability") or "tool")
+        return tool_result_part(capability, payload)
 
     if part_type == "plan_draft":
         steps = payload.get("steps", [])
@@ -147,5 +162,10 @@ def from_stream_part(stream_part: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         decision = payload.get("decision")
         if decision:
             return text_part(f"Policy precheck: {decision}")
+
+    if part_type == "guardrail":
+        message = payload.get("message")
+        if message:
+            return text_part(str(message))
 
     return None
